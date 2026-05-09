@@ -9,6 +9,7 @@ CHECK_INTERVAL=30
 PENDING_THRESHOLD=2
 LOW_CPU_THRESHOLD=25
 LOW_CPU_STABLE=3
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
 export KUBECONFIG
 
@@ -53,7 +54,7 @@ while true; do
     if ((${#STANDBY_LIST[@]} > 0)); then
       NEXT="${STANDBY_LIST[0]}"
       log "[SCALE-OUT] pending=${PENDING} > ${PENDING_THRESHOLD}, join standby host ${NEXT}"
-      ../Shared_Modules/join-node.sh "${NEXT}" || log "[ERROR] join-node.sh failed for ${NEXT}"
+      "${SCRIPT_DIR}/join-node.sh" "${NEXT}" || log "[ERROR] join-node.sh failed for ${NEXT}"
       STANDBY_LIST=("${STANDBY_LIST[@]:1}")
     else
       log "[WARN] SCALE-OUT requested but no standby host left"
@@ -76,7 +77,7 @@ while true; do
 
         if [[ -n "$TARGET" ]]; then
           log "[SCALE-IN] CPU_AVG=${CPU_AVG}% low for ${LOW_CPU_STABLE} rounds, kick node ${TARGET}"
-          ../Shared_Modules/kick-node.sh  "${TARGET}" || log "[ERROR] kick-node.sh failed for ${TARGET}"
+          "${SCRIPT_DIR}/kick-node.sh"  "${TARGET}" || log "[ERROR] kick-node.sh failed for ${TARGET}"
 
           # สมมติ node ที่ถอดคือ VM 10.35.29.110 -> ใส่กลับเข้า STANDBY_LIST
           if [[ ! " ${STANDBY_LIST[*]} " =~ " 10.35.29.110 " ]]; then

@@ -40,6 +40,36 @@ Autoscaler configuration:
 - The real actuator is expected at `apps/api/Shared_Modules/NodeManager.py`, with helper scripts in the same folder.
 - The loop uses Pattern 2 by default and stores a single long-lived `DecisionEngine` instance so cooldown state does not reset on dashboard refresh.
 
+Remote control-plane execution:
+
+Use this when the dashboard/API runs on your laptop, while real Kubernetes scale commands must execute on the master/control-plane VM. Prometheus can stay on the master node; the API only reads Prometheus over NodePort and sends actuator commands to the master over SSH.
+
+```bash
+export PROMETHEUS_URL=http://10.35.29.108:30002
+export REMOTE_CONTROL_PLANE_ENABLED=true
+export CONTROL_PLANE_HOST=10.35.29.108
+export CONTROL_PLANE_SSH_USER=<your-master-ssh-user>
+export REMOTE_KUBECONFIG=/etc/kubernetes/admin.conf
+export AUTOSCALER_ACTUATOR_ENABLED=true
+export CA_RUNNER_ENABLED=true
+
+.venv312/bin/uvicorn app.main:app --app-dir apps/api --host 0.0.0.0 --port 8000
+```
+
+Requirements for remote execution:
+
+- Your laptop must be able to SSH to the master without an interactive password prompt.
+- The master user must be allowed to run `kubectl` with `REMOTE_KUBECONFIG`, and `sudo kubeadm token create --print-join-command`.
+- The master must be able to SSH to standby workers such as `10.35.29.110` for join/reset commands.
+- AI mode manual/auto scale streams the local `join-node.sh` and `kick-node.sh` to the master over SSH, so the repo does not need to exist on the master for AI mode.
+- CA mode starts the long-running `autoscaler.sh` on the master. For CA mode, clone this repo on the master and set `REMOTE_SHARED_MODULES_PATH`, for example:
+
+```bash
+export REMOTE_SHARED_MODULES_PATH=/home/<your-master-ssh-user>/AI_Predictive/apps/api/Shared_Modules
+```
+
+For a safe dry run, set `AUTOSCALER_ACTUATOR_ENABLED=false` and `CA_RUNNER_ENABLED=false`; the dashboard still monitors Prometheus and model output.
+
 ### Web
 
 ```bash
