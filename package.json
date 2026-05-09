@@ -1,0 +1,19 @@
+{
+  "name": "predictive-autoscaler-control-plane",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "npm run dev --workspace apps/web",
+    "build": "npm run build --workspace apps/web",
+    "preview": "npm run preview --workspace apps/web",
+    "api": "uvicorn app.main:app --reload --app-dir apps/api"
+  },
+  "workspaces": [
+    "apps/web"
+  ],
+  "devDependencies": {
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3"
+  }
+}

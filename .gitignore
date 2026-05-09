@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.venv/
+.venv312/
+
+apps/api/data/
+apps/web/dist/
+apps/web/tsconfig.tsbuildinfo
+apps/**/__pycache__/
+
+.DS_Store
+*.log

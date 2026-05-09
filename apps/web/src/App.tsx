@@ -1,0 +1,514 @@
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import {
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { DashboardOverview, Decision, getDashboardOverview, getMe, login, User } from "./api";
+
+const TOKEN_KEY = "predictive-autoscaler-token";
+const PATTERN_COLORS = {
+  pattern1_prediction: "#7c4dff",
+  pattern2_prediction: "#f0b429",
+  pattern3_prediction: "#2c6fbb",
+  pattern4_prediction: "#c14343",
+};
+
+type SessionState =
+  | { status: "loading"; user: null; token: null }
+  | { status: "anonymous"; user: null; token: null }
+  | { status: "authenticated"; user: User; token: string };
+
+function App() {
+  const [session, setSession] = useState<SessionState>({
+    status: "loading",
+    user: null,
+    token: null,
+  });
+
+  useEffect(() => {
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (!token) {
+      setSession({ status: "anonymous", user: null, token: null });
+      return;
+    }
+
+    getMe(token)
+      .then((user) => setSession({ status: "authenticated", user, token }))
+      .catch(() => {
+        localStorage.removeItem(TOKEN_KEY);
+        setSession({ status: "anonymous", user: null, token: null });
+      });
+  }, []);
+
+  const actions = useMemo(
+    () => ({
+      async signIn(email: string, password: string) {
+        const result = await login(email, password);
+        localStorage.setItem(TOKEN_KEY, result.access_token);
+        setSession({
+          status: "authenticated",
+          user: result.user,
+          token: result.access_token,
+        });
+      },
+      signOut() {
+        localStorage.removeItem(TOKEN_KEY);
+        setSession({ status: "anonymous", user: null, token: null });
+      },
+    }),
+    [],
+  );
+
+  if (session.status === "loading") {
+    return <LoadingScreen />;
+  }
+
+  if (session.status === "anonymous") {
+    return <LoginScreen onSignIn={actions.signIn} />;
+  }
+
+  return <DashboardShell token={session.token} user={session.user} onSignOut={actions.signOut} />;
+}
+
+function LoadingScreen() {
+  return (
+    <main className="loading-screen">
+      <div className="loading-mark" />
+      <p>Checking admin session</p>
+    </main>
+  );
+}
+
+function LoginScreen({ onSignIn }: { onSignIn: (email: string, password: string) => Promise<void> }) {
+  const [email, setEmail] = useState("admin@example.com");
+  const [password, setPassword] = useState("admin12345");
+  const [error, setError] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    setIsSubmitting(true);
+
+    try {
+      await onSignIn(email, password);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to sign in");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  return (
+    <main className="auth-page">
+      <section className="auth-panel">
+        <div className="brand-row">
+          <span className="brand-mark">PA</span>
+          <div>
+            <p className="brand-name">Predictive Autoscaler</p>
+            <p className="brand-subtitle">System administrator console</p>
+          </div>
+        </div>
+
+        <div className="auth-copy">
+          <h1>Sign in to manage cluster readiness</h1>
+          <p>
+            Access the control plane for predictive node scaling, model governance,
+            monitoring, and alert routing.
+          </p>
+        </div>
+
+        <form className="login-form" onSubmit={handleSubmit}>
+          <label>
+            Email
+            <input
+              autoComplete="email"
+              name="email"
+              onChange={(event) => setEmail(event.target.value)}
+              required
+              type="email"
+              value={email}
+            />
+          </label>
+
+          <label>
+            Password
+            <input
+              autoComplete="current-password"
+              name="password"
+              onChange={(event) => setPassword(event.target.value)}
+              required
+              type="password"
+              value={password}
+            />
+          </label>
+
+          {error ? <p className="form-error">{error}</p> : null}
+
+          <button disabled={isSubmitting} type="submit">
+            {isSubmitting ? "Signing in..." : "Sign in"}
+          </button>
+        </form>
+      </section>
+
+      <section className="auth-visual" aria-label="Autoscaler authentication summary">
+        <div className="status-card">
+          <div className="status-card-header">
+            <span>Cluster Access</span>
+            <strong>Admin only</strong>
+          </div>
+          <div className="node-grid">
+            {Array.from({ length: 24 }).map((_, index) => (
+              <span className={index % 7 === 0 ? "node pending" : "node"} key={index} />
+            ))}
+          </div>
+          <div className="signal-row">
+            <span>Auth service</span>
+            <strong>JWT protected</strong>
+          </div>
+          <div className="signal-row">
+            <span>Model control</span>
+            <strong>Locked</strong>
+          </div>
+          <div className="signal-row">
+            <span>Alert routing</span>
+            <strong>Locked</strong>
+          </div>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function DashboardShell({ token, user, onSignOut }: { token: string; user: User; onSignOut: () => void }) {
+  return (
+    <main className="dashboard-shell">
+      <aside className="sidebar">
+        <div className="brand-row">
+          <span className="brand-mark">PA</span>
+          <div>
+            <p className="brand-name">Predictive Autoscaler</p>
+            <p className="brand-subtitle">Phase 1</p>
+          </div>
+        </div>
+        <nav>
+          <a className="active" href="#overview">Overview</a>
+          <a href="#monitoring">Monitoring</a>
+          <a href="#models">Models</a>
+          <a href="#alerts">Alerts</a>
+          <a href="#settings">Settings</a>
+        </nav>
+      </aside>
+
+      <section className="dashboard-main">
+        <header className="topbar">
+          <div>
+            <p className="eyebrow">Predictive overview</p>
+            <h1>Cluster readiness dashboard</h1>
+          </div>
+          <div className="user-menu">
+            <span>{user.name}</span>
+            <button onClick={onSignOut} type="button">Sign out</button>
+          </div>
+        </header>
+
+        <OverviewDashboard token={token} />
+      </section>
+    </main>
+  );
+}
+
+function OverviewDashboard({ token }: { token: string }) {
+  const [dashboard, setDashboard] = useState<DashboardOverview | null>(null);
+  const [error, setError] = useState("");
+  const [isLoading, setIsLoading] = useState(true);
+
+  useEffect(() => {
+    let isMounted = true;
+    setIsLoading(true);
+    setError("");
+
+    getDashboardOverview(token)
+      .then((data) => {
+        if (!isMounted) return;
+        setDashboard(data);
+      })
+      .catch((err) => {
+        if (!isMounted) return;
+        setError(err instanceof Error ? err.message : "Unable to load dashboard");
+      })
+      .finally(() => {
+        if (isMounted) setIsLoading(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [token]);
+
+  if (isLoading) {
+    return (
+      <section className="dashboard-state">
+        <div className="loading-mark" />
+        <p>Loading Prometheus metrics and model forecasts</p>
+      </section>
+    );
+  }
+
+  if (error) {
+    return (
+      <section className="dashboard-state error-state">
+        <span>Prometheus or model data is unavailable</span>
+        <h2>{error}</h2>
+        <p>
+          Configure <strong>PROMETHEUS_URL</strong> for the API and place Keras models in
+          <strong> apps/api/models</strong> or set model path environment variables.
+        </p>
+      </section>
+    );
+  }
+
+  if (!dashboard || dashboard.series.length === 0) {
+    return (
+      <section className="dashboard-state">
+        <h2>No metrics in this window</h2>
+        <p>Prometheus responded, but there are no aligned data points for the last 60 minutes.</p>
+      </section>
+    );
+  }
+
+  const latest = dashboard.summary;
+  const activeModel = dashboard.models.find((model) => model.active);
+  const chartData = dashboard.series.map((point) => ({
+    ...point,
+    timeLabel: formatTime(point.timestamp),
+  }));
+  const autoscaler = dashboard.autoscaler;
+
+  return (
+    <div className="overview-dashboard">
+      <section className="metric-grid">
+        <MetricCard label="Current CPU request" value={formatCores(latest.current_cpu_req)} helper="cluster workload demand" />
+        <MetricCard label="CPU capacity" value={formatCores(latest.current_cpu_cap)} helper="worker nodes only" />
+        <MetricCard label="Memory request" value={formatGiB(latest.current_mem_req)} helper="scheduled workload demand" />
+        <MetricCard label="Memory capacity" value={formatGiB(latest.current_mem_cap)} helper="worker nodes only" />
+        <MetricCard label="Pending pods" value={formatCount(latest.pending_pods)} helper="current scheduling pressure" tone={latest.pending_pods > 0 ? "warn" : "ok"} />
+        <MetricCard label="Active model" value={activeModel?.name ?? latest.active_model} helper={activeModel?.status ?? "configured"} />
+        <MetricCard label="Recommendation" value={decisionLabel(latest.latest_decision)} helper="guardrail approved" tone={decisionTone(latest.latest_decision)} />
+        <MetricCard label="Autoscaler" value={autoscaler?.state ?? "unknown"} helper={autoscaler?.autoscale_enabled ? "always on" : "disabled"} tone={autoscaler?.state === "error" ? "warn" : "neutral"} />
+        <MetricCard label="Actuator" value={autoscaler?.actuator_enabled ? "Enabled" : "Safe mode"} helper={autoscaler?.actuator_available ? "NodeManager found" : "NodeManager missing"} tone={autoscaler?.actuator_enabled && autoscaler?.actuator_available ? "ok" : "neutral"} />
+        <MetricCard label="History buffer" value={`${autoscaler?.history_length ?? 0}/${autoscaler?.required_history ?? 30}`} helper="points for AI input" />
+      </section>
+
+      <section className="dashboard-panel chart-panel">
+        <div className="panel-heading">
+          <div>
+            <span>Last 60 minutes</span>
+            <h2>CPU request vs 5-minute prediction</h2>
+          </div>
+          <div className={`decision-badge ${latest.latest_decision}`}>{decisionLabel(latest.latest_decision)}</div>
+        </div>
+
+        <div className="chart-wrap">
+          <LineChart className="chart-canvas" width={900} height={360} data={chartData} margin={{ top: 16, right: 22, left: 0, bottom: 4 }}>
+            <CartesianGrid stroke="#e3ebe4" vertical={false} />
+            <XAxis dataKey="timeLabel" tick={{ fill: "#69776f", fontSize: 12 }} tickLine={false} axisLine={false} minTickGap={28} />
+            <YAxis tick={{ fill: "#69776f", fontSize: 12 }} tickFormatter={(value) => `${value}c`} tickLine={false} axisLine={false} width={42} />
+            <Tooltip content={<ChartTooltip />} />
+            <Legend wrapperStyle={{ fontSize: 13 }} />
+            <Line type="monotone" dataKey="cpu_req" name="Current CPU request" stroke="#207858" strokeWidth={3} dot={false} />
+            <Line type="monotone" dataKey="prediction" name="AI prediction +5m" stroke="#f0b429" strokeWidth={4} dot={false} strokeDasharray="8 5" connectNulls />
+            <Line type="monotone" dataKey="cpu_cap" name="CPU capacity" stroke="#9aa9a0" strokeWidth={2} dot={false} strokeDasharray="2 6" />
+          </LineChart>
+        </div>
+      </section>
+
+      <section className="dashboard-panel chart-panel pattern-chart-panel">
+        <div className="panel-heading">
+          <div>
+            <span>Model comparison graph</span>
+            <h2>Pattern prediction comparison</h2>
+          </div>
+          <span className="unit-pill">5-minute CPU request forecast</span>
+        </div>
+
+        <div className="chart-wrap">
+          <LineChart className="chart-canvas" width={900} height={360} data={chartData} margin={{ top: 16, right: 22, left: 0, bottom: 4 }}>
+            <CartesianGrid stroke="#e3ebe4" vertical={false} />
+            <XAxis dataKey="timeLabel" tick={{ fill: "#69776f", fontSize: 12 }} tickLine={false} axisLine={false} minTickGap={28} />
+            <YAxis tick={{ fill: "#69776f", fontSize: 12 }} tickFormatter={(value) => `${value}c`} tickLine={false} axisLine={false} width={42} />
+            <Tooltip content={<ChartTooltip />} />
+            <Legend wrapperStyle={{ fontSize: 13 }} />
+            <Line type="monotone" dataKey="cpu_req" name="Current CPU request" stroke="#173f35" strokeWidth={3} dot={false} />
+            <Line type="monotone" dataKey="pattern1_prediction" name="Pattern 1" stroke={PATTERN_COLORS.pattern1_prediction} strokeWidth={2.5} dot={false} strokeDasharray="8 5" connectNulls />
+            <Line type="monotone" dataKey="pattern2_prediction" name="Pattern 2 active" stroke={PATTERN_COLORS.pattern2_prediction} strokeWidth={4} dot={false} strokeDasharray="8 5" connectNulls />
+            <Line type="monotone" dataKey="pattern3_prediction" name="Pattern 3" stroke={PATTERN_COLORS.pattern3_prediction} strokeWidth={2.5} dot={false} strokeDasharray="8 5" connectNulls />
+            <Line type="monotone" dataKey="pattern4_prediction" name="Pattern 4" stroke={PATTERN_COLORS.pattern4_prediction} strokeWidth={2.5} dot={false} strokeDasharray="8 5" connectNulls />
+          </LineChart>
+        </div>
+      </section>
+
+      <section className="dashboard-columns">
+        <div className="dashboard-panel">
+          <div className="panel-heading compact">
+            <div>
+              <span>Model comparison</span>
+              <h2>Four workload patterns</h2>
+            </div>
+          </div>
+          <div className="model-list">
+            {dashboard.models.map((model) => (
+              <div className={`model-row ${model.active ? "active" : ""}`} key={model.key}>
+                <div>
+                  <strong>{model.name}</strong>
+                  <span>{model.status}{model.fit_error !== null ? ` · MAE ${model.fit_error}` : ""}</span>
+                </div>
+                <b>{model.latest_prediction === null ? "No output" : formatCores(model.latest_prediction)}</b>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="dashboard-panel guardrail-panel">
+          <div className="panel-heading compact">
+            <div>
+              <span>Guardrail</span>
+              <h2>Recommendation details</h2>
+            </div>
+          </div>
+          <div className={`guardrail-callout ${dashboard.guardrail.decision}`}>
+            <span>{dashboard.guardrail.label}</span>
+            <strong>{dashboard.guardrail.reason}</strong>
+          </div>
+          <dl className="guardrail-metrics">
+            <div>
+              <dt>Raw model output</dt>
+              <dd>{dashboard.guardrail.raw_prediction === null ? "Unavailable" : formatCores(dashboard.guardrail.raw_prediction)}</dd>
+            </div>
+            <div>
+              <dt>Engine action</dt>
+              <dd>{autoscaler?.latest_action ?? "Unknown"}</dd>
+            </div>
+            <div>
+              <dt>Actuator</dt>
+              <dd>{formatActuatorState(autoscaler)}</dd>
+            </div>
+            <div>
+              <dt>Usable CPU capacity</dt>
+              <dd>{formatCores(dashboard.guardrail.usable_cpu_capacity)}</dd>
+            </div>
+            <div>
+              <dt>Feature order</dt>
+              <dd>{dashboard.feature_order.join(", ")}</dd>
+            </div>
+            <div>
+              <dt>Latest AI input</dt>
+              <dd>{formatModelInput(dashboard)}</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <section className="dashboard-panel timeline-panel">
+        <div className="panel-heading compact">
+          <div>
+            <span>Recent scaling timeline</span>
+            <h2>Recommendation-only events</h2>
+          </div>
+        </div>
+        <div className="timeline-list">
+          {dashboard.timeline.map((event) => (
+            <div className="timeline-item" key={`${event.timestamp}-${event.decision}`}>
+              <span className={`timeline-dot ${event.decision}`} />
+              <div>
+                <strong>{event.label}</strong>
+                <span>{formatDateTime(event.timestamp)}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function MetricCard({ label, value, helper, tone = "neutral" }: { label: string; value: string; helper: string; tone?: "neutral" | "ok" | "warn" | "scale_up" | "scale_down" | "hold" }) {
+  return (
+    <div className={`metric-card ${tone}`}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+      <small>{helper}</small>
+    </div>
+  );
+}
+
+function ChartTooltip({ active, payload, label }: { active?: boolean; payload?: Array<{ name: string; value: number | null; color: string }>; label?: string }) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="chart-tooltip">
+      <strong>{label}</strong>
+      {payload.map((entry) => (
+        <span key={entry.name} style={{ color: entry.color }}>
+          {entry.name}: {entry.value === null ? "n/a" : formatCores(entry.value)}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function decisionLabel(decision: Decision) {
+  return {
+    scale_up: "Scale up",
+    scale_down: "Scale down",
+    hold: "Hold",
+  }[decision];
+}
+
+function decisionTone(decision: Decision) {
+  return decision;
+}
+
+function formatActuatorState(autoscaler: DashboardOverview["autoscaler"]) {
+  if (!autoscaler?.actuator_available) {
+    return "NodeManager unavailable";
+  }
+  return autoscaler.actuator_enabled ? "NodeManager active" : "Safe mode";
+}
+
+function formatCores(value: number) {
+  return `${Number(value.toFixed(value >= 10 ? 1 : 2))} cores`;
+}
+
+function formatGiB(value: number) {
+  if (value >= 1024) return `${Number((value / 1024).toFixed(2))} TiB`;
+  return `${Number(value.toFixed(value >= 10 ? 1 : 2))} GiB`;
+}
+
+function formatCount(value: number) {
+  return `${Math.round(value)}`;
+}
+
+function formatTime(value: string) {
+  return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+}
+
+function formatDateTime(value: string) {
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    month: "short",
+    day: "numeric",
+  }).format(new Date(value));
+}
+
+function formatModelInput(dashboard: DashboardOverview) {
+  const values = dashboard.model_input_debug.latest_features;
+  return `CPU ${formatCores(values.cpu_req)} / ${formatCores(values.cpu_cap)}, Mem ${formatGiB(values.mem_req)} / ${formatGiB(values.mem_cap)}`;
+}
+
+export default App;
