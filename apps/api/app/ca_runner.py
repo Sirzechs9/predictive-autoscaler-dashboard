@@ -9,6 +9,8 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from .db import record_scale_event
+
 
 class CARunnerStatus(BaseModel):
     state: str
@@ -251,6 +253,15 @@ class CARunner:
                 f"CA auto {direction.replace('_', ' ')} completed for {target}."
                 if success
                 else f"CA auto {direction.replace('_', ' ')} failed for {target}."
+            )
+            record_scale_event(
+                source="auto",
+                mode="ca",
+                direction=direction,
+                target=target,
+                success=success,
+                reason=message,
+                timestamp=now,
             )
             self._set_status(
                 latest_action=f"auto_{direction}",

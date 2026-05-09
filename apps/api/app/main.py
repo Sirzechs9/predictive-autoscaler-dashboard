@@ -11,6 +11,7 @@ from .autoscaler import AutoscalerStatus, ManualScaleError, ManualScaleResult, a
 from .ca_runner import ca_runner
 from .dashboard import DashboardOverview, MODEL_KEYS, MODEL_LABELS, ModelRegistry, build_dashboard_overview
 from .db import get_active_model, get_autoscaler_mode, get_connection, init_db, set_active_model, set_autoscaler_mode
+from .monitoring import MonitoringOverview, MonitoringQueryRequest, MonitoringQueryResponse, build_monitoring_overview, run_promql_query
 
 
 app = FastAPI(title="Predictive Autoscaler API", version="0.1.0")
@@ -165,6 +166,23 @@ def dashboard_overview(
     window: str = "120m",
 ) -> DashboardOverview:
     return build_dashboard_overview(window=window)
+
+
+@app.get("/api/monitoring/overview", response_model=MonitoringOverview)
+def monitoring_overview(
+    current_user: Annotated[dict, Depends(get_current_user)],
+    window: str = "120m",
+    step: int = 60,
+) -> MonitoringOverview:
+    return build_monitoring_overview(window=window, step=step)
+
+
+@app.post("/api/monitoring/query", response_model=MonitoringQueryResponse)
+def monitoring_query(
+    payload: MonitoringQueryRequest,
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> MonitoringQueryResponse:
+    return run_promql_query(payload)
 
 
 @app.get("/api/models/active", response_model=ActiveModelResponse)

@@ -4,16 +4,19 @@ import {
   Legend,
   Line,
   LineChart,
+  ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
-import { AutoscalerMode, DashboardOverview, Decision, getDashboardOverview, getMe, login, manualScale, ManualScaleDirection, ManualScaleResponse, setActiveModel, setAutoscalerMode, User } from "./api";
+import { AutoscalerMode, DashboardOverview, Decision, getDashboardOverview, getMe, getMonitoringOverview, login, manualScale, ManualScaleDirection, ManualScaleResponse, MonitoringOverview, MonitoringPanel, MonitoringQueryResponse, MonitoringSeries, runMonitoringQuery, setActiveModel, setAutoscalerMode, User } from "./api";
 
 const TOKEN_KEY = "predictive-autoscaler-token";
 const DASHBOARD_WINDOW = "120m";
 const DASHBOARD_REFRESH_MS = 30_000;
+const MONITORING_REFRESH_MS = 30_000;
 const SCALE_TARGET_WORKER_IP = "10.35.29.110";
+const MONITORING_RANGES = ["30m", "1h", "2h", "6h", "24h"];
 const PATTERN_COLORS = {
   pattern1_prediction: "#7c4dff",
   pattern2_prediction: "#f0b429",
@@ -31,6 +34,8 @@ type SessionState =
   | { status: "loading"; user: null; token: null }
   | { status: "anonymous"; user: null; token: null }
   | { status: "authenticated"; user: User; token: string };
+
+type ActiveView = "overview" | "monitoring" | "alerts";
 
 function App() {
   const [session, setSession] = useState<SessionState>({
@@ -196,6 +201,7 @@ function LoginScreen({ onSignIn }: { onSignIn: (email: string, password: string)
 
 function DashboardShell({ token, user, onSignOut }: { token: string; user: User; onSignOut: () => void }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [activeView, setActiveView] = useState<ActiveView>("overview");
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -208,11 +214,22 @@ function DashboardShell({ token, user, onSignOut }: { token: string; user: User;
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [menuOpen]);
 
+  const viewCopy = {
+    overview: { eyebrow: "Predictive overview", title: "Cluster readiness dashboard" },
+    monitoring: { eyebrow: "Prometheus monitoring", title: "Cluster monitoring" },
+    alerts: { eyebrow: "Alert routing", title: "Notifications" },
+  }[activeView];
+
   return (
     <main className="dashboard-shell">
       <NavigationDrawer
+        activeView={activeView}
         isOpen={menuOpen}
         onClose={() => setMenuOpen(false)}
+        onSelect={(view) => {
+          setActiveView(view);
+          setMenuOpen(false);
+        }}
         onSignOut={onSignOut}
       />
 
@@ -225,8 +242,8 @@ function DashboardShell({ token, user, onSignOut }: { token: string; user: User;
               <span />
             </button>
             <div>
-              <p className="eyebrow">Predictive overview</p>
-              <h1>Cluster readiness dashboard</h1>
+              <p className="eyebrow">{viewCopy.eyebrow}</p>
+              <h1>{viewCopy.title}</h1>
             </div>
           </div>
           <div className="user-menu">
@@ -234,13 +251,27 @@ function DashboardShell({ token, user, onSignOut }: { token: string; user: User;
           </div>
         </header>
 
-        <OverviewDashboard token={token} />
+        {activeView === "overview" ? <OverviewDashboard token={token} /> : null}
+        {activeView === "monitoring" ? <MonitoringDashboard token={token} /> : null}
+        {activeView === "alerts" ? <AlertsPlaceholder /> : null}
       </section>
     </main>
   );
 }
 
-function NavigationDrawer({ isOpen, onClose, onSignOut }: { isOpen: boolean; onClose: () => void; onSignOut: () => void }) {
+function NavigationDrawer({
+  activeView,
+  isOpen,
+  onClose,
+  onSelect,
+  onSignOut,
+}: {
+  activeView: ActiveView;
+  isOpen: boolean;
+  onClose: () => void;
+  onSelect: (view: ActiveView) => void;
+  onSignOut: () => void;
+}) {
   return (
     <div className={`drawer-layer ${isOpen ? "open" : ""}`} aria-hidden={!isOpen}>
       <button className="drawer-backdrop" onClick={onClose} type="button" aria-label="Close navigation menu" />
@@ -256,9 +287,9 @@ function NavigationDrawer({ isOpen, onClose, onSignOut }: { isOpen: boolean; onC
           <button className="drawer-close" onClick={onClose} type="button" aria-label="Close navigation menu">Close</button>
         </div>
         <nav className="drawer-nav">
-          <a className="active" href="#overview" onClick={onClose}>Overview</a>
-          <a href="#monitoring" onClick={onClose}>Monitoring</a>
-          <a href="#alerts" onClick={onClose}>Alerts</a>
+          <button className={activeView === "overview" ? "active" : ""} onClick={() => onSelect("overview")} type="button">Overview</button>
+          <button className={activeView === "monitoring" ? "active" : ""} onClick={() => onSelect("monitoring")} type="button">Monitoring</button>
+          <button className={activeView === "alerts" ? "active" : ""} onClick={() => onSelect("alerts")} type="button">Alerts</button>
         </nav>
         <button className="drawer-signout" onClick={onSignOut} type="button">Sign out</button>
       </aside>
@@ -662,6 +693,266 @@ function OverviewDashboard({ token }: { token: string }) {
   );
 }
 
+function MonitoringDashboard({ token }: { token: string }) {
+  const [range, setRange] = useState("2h");
+  const [overview, setOverview] = useState<MonitoringOverview | null>(null);
+  const [error, setError] = useState("");
+  const [refreshError, setRefreshError] = useState("");
+  const [isLoading, setIsLoading] = useState(true);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [promql, setPromql] = useState('sum(kube_pod_status_phase{phase="Pending",namespace="default"})');
+  const [queryResult, setQueryResult] = useState<MonitoringQueryResponse | null>(null);
+  const [queryError, setQueryError] = useState("");
+  const [isQuerying, setIsQuerying] = useState(false);
+  const isMountedRef = useRef(false);
+  const inFlightRef = useRef(false);
+  const hasDataRef = useRef(false);
+
+  const refreshMonitoring = useCallback(
+    async ({ silent = false, force = false }: { silent?: boolean; force?: boolean } = {}) => {
+      if (inFlightRef.current && !force) return;
+      inFlightRef.current = true;
+      if (!silent) {
+        setIsLoading(true);
+        setError("");
+      }
+      try {
+        const data = await getMonitoringOverview(token, range, 60);
+        if (!isMountedRef.current) return;
+        hasDataRef.current = true;
+        setOverview(data);
+        setLastUpdated(new Date());
+        setRefreshError("");
+        setError("");
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        const message = err instanceof Error ? err.message : "Unable to load monitoring data";
+        if (!silent || !hasDataRef.current) {
+          setError(message);
+        } else {
+          setRefreshError(message);
+        }
+      } finally {
+        inFlightRef.current = false;
+        if (isMountedRef.current && !silent) setIsLoading(false);
+      }
+    },
+    [range, token],
+  );
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    hasDataRef.current = false;
+    void refreshMonitoring({ force: true });
+    const intervalId = window.setInterval(() => {
+      void refreshMonitoring({ silent: true });
+    }, MONITORING_REFRESH_MS);
+    return () => {
+      isMountedRef.current = false;
+      window.clearInterval(intervalId);
+    };
+  }, [refreshMonitoring]);
+
+  async function handleRunQuery(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setQueryError("");
+    setIsQuerying(true);
+    try {
+      const result = await runMonitoringQuery(token, promql, range, 60);
+      setQueryResult(result);
+    } catch (err) {
+      setQueryError(err instanceof Error ? err.message : "PromQL query failed");
+      setQueryResult(null);
+    } finally {
+      setIsQuerying(false);
+    }
+  }
+
+  if (isLoading) {
+    return (
+      <section className="dashboard-state">
+        <div className="loading-mark" />
+        <p>Loading monitoring panels from Prometheus</p>
+      </section>
+    );
+  }
+
+  if (error) {
+    return (
+      <section className="dashboard-state error-state">
+        <span>Monitoring data is unavailable</span>
+        <h2>{error}</h2>
+        <p>Check PROMETHEUS_URL and verify the Prometheus NodePort can be reached from this machine.</p>
+      </section>
+    );
+  }
+
+  return (
+    <div className="monitoring-dashboard">
+      {refreshError ? (
+        <div className="refresh-banner" role="status">
+          Monitoring refresh failed. Showing cached panels. {refreshError}
+        </div>
+      ) : null}
+
+      <section className="dashboard-panel monitoring-toolbar">
+        <div>
+          <span>Time range</span>
+          <h2>Grafana-style cluster panels</h2>
+        </div>
+        <div className="range-selector" aria-label="Select monitoring time range">
+          {MONITORING_RANGES.map((item) => (
+            <button className={range === item ? "active" : ""} key={item} onClick={() => setRange(item)} type="button">
+              {item}
+            </button>
+          ))}
+        </div>
+        <button className="refresh-button" onClick={() => refreshMonitoring({ force: true })} type="button">
+          Refresh
+        </button>
+        <span className="unit-pill">{lastUpdated ? `Live · ${formatRefreshTime(lastUpdated)}` : "Live"}</span>
+      </section>
+
+      <section className="monitoring-grid">
+        {(overview?.panels ?? []).map((panel) => (
+          <MonitoringChart key={panel.key} panel={panel} />
+        ))}
+      </section>
+
+      <section className="dashboard-panel promql-panel">
+        <div className="panel-heading compact">
+          <div>
+            <span>PromQL explorer</span>
+            <h2>Run ad-hoc Prometheus query</h2>
+          </div>
+          <span className="unit-pill">{range}</span>
+        </div>
+        <form className="promql-form" onSubmit={handleRunQuery}>
+          <textarea
+            onChange={(event) => setPromql(event.target.value)}
+            rows={3}
+            spellCheck={false}
+            value={promql}
+          />
+          <button disabled={isQuerying} type="submit">{isQuerying ? "Running..." : "Run query"}</button>
+        </form>
+        {queryError ? <p className="model-error">{queryError}</p> : null}
+        {queryResult ? (
+          queryResult.series.length ? (
+            <MonitoringChart
+              panel={{
+                key: "promql-result",
+                title: "PromQL result",
+                unit: "value",
+                series: queryResult.series,
+              }}
+            />
+          ) : (
+            <p className="empty-note">Prometheus returned no time series for this query.</p>
+          )
+        ) : null}
+      </section>
+
+      <ScaleEventsTable events={overview?.recent_scale_events ?? []} />
+    </div>
+  );
+}
+
+function MonitoringChart({ panel }: { panel: MonitoringPanel }) {
+  const { data, keys } = useMemo(() => chartRowsFromSeries(panel.series), [panel.series]);
+  return (
+    <article className="dashboard-panel monitoring-chart-card">
+      <div className="panel-heading compact">
+        <div>
+          <span>{panel.unit}</span>
+          <h2>{panel.title}</h2>
+        </div>
+      </div>
+      {data.length ? (
+        <div className="monitoring-chart-wrap">
+          <ResponsiveContainer width="100%" height={260}>
+            <LineChart data={data} margin={{ top: 12, right: 18, left: -12, bottom: 0 }}>
+              <CartesianGrid stroke="#e3ebe4" vertical={false} />
+              <XAxis dataKey="timeLabel" tick={{ fill: "#69776f", fontSize: 11 }} tickLine={false} axisLine={false} minTickGap={30} />
+              <YAxis tick={{ fill: "#69776f", fontSize: 11 }} tickFormatter={(value) => formatMonitoringValue(Number(value), panel.unit)} tickLine={false} axisLine={false} width={54} />
+              <Tooltip content={<MonitoringTooltip unit={panel.unit} />} />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              {keys.map((key, index) => (
+                <Line
+                  connectNulls
+                  dataKey={key}
+                  dot={false}
+                  key={key}
+                  name={panel.series[index]?.name ?? key}
+                  stroke={monitoringColor(index)}
+                  strokeWidth={2.5}
+                  type="monotone"
+                />
+              ))}
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      ) : (
+        <p className="empty-note">No data returned for this panel.</p>
+      )}
+    </article>
+  );
+}
+
+function ScaleEventsTable({ events }: { events: MonitoringOverview["recent_scale_events"] }) {
+  return (
+    <section className="dashboard-panel scale-events-panel">
+      <div className="panel-heading compact">
+        <div>
+          <span>Scale history</span>
+          <h2>Recent scale events</h2>
+        </div>
+      </div>
+      {events.length ? (
+        <div className="events-table-wrap">
+          <table className="events-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Source</th>
+                <th>Mode</th>
+                <th>Direction</th>
+                <th>Target</th>
+                <th>Status</th>
+                <th>Reason</th>
+              </tr>
+            </thead>
+            <tbody>
+              {events.map((event) => (
+                <tr key={event.id}>
+                  <td>{formatDateTime(event.timestamp)}</td>
+                  <td>{event.source}</td>
+                  <td>{event.mode.toUpperCase()}</td>
+                  <td>{event.direction.replace("_", " ")}</td>
+                  <td>{event.target ?? "-"}</td>
+                  <td><span className={`status-pill ${event.success ? "ok" : "warn"}`}>{event.success ? "success" : "failed"}</span></td>
+                  <td>{event.reason}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="empty-note">No scale events have been recorded yet.</p>
+      )}
+    </section>
+  );
+}
+
+function AlertsPlaceholder() {
+  return (
+    <section className="dashboard-state">
+      <h2>Alerts page is ready for the next phase</h2>
+      <p>Discord, Telegram, and email routing can plug into this view after the monitoring page is stable.</p>
+    </section>
+  );
+}
+
 function ManualScaleConfirmModal({
   direction,
   isBusy,
@@ -794,6 +1085,54 @@ function ChartTooltip({ active, payload, label }: { active?: boolean; payload?: 
   );
 }
 
+function MonitoringTooltip({
+  active,
+  payload,
+  label,
+  unit,
+}: {
+  active?: boolean;
+  payload?: Array<{ name: string; value: number | null; color: string }>;
+  label?: string;
+  unit: string;
+}) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="chart-tooltip">
+      <strong>{label}</strong>
+      {payload.map((entry) => (
+        <span key={entry.name} style={{ color: entry.color }}>
+          {entry.name}: {entry.value === null ? "n/a" : formatMonitoringValue(entry.value, unit)}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function chartRowsFromSeries(series: MonitoringSeries[]) {
+  const rows = new Map<string, Record<string, number | string | null>>();
+  const keys = series.map((_, index) => `series_${index}`);
+  series.forEach((item, index) => {
+    const key = keys[index];
+    item.points.forEach((point) => {
+      const row = rows.get(point.timestamp) ?? {
+        timestamp: point.timestamp,
+        timeLabel: formatTime(point.timestamp),
+      };
+      row[key] = point.value;
+      rows.set(point.timestamp, row);
+    });
+  });
+  return {
+    keys,
+    data: Array.from(rows.values()).sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp))),
+  };
+}
+
+function monitoringColor(index: number) {
+  return ["#207858", "#2c6fbb", "#f0b429", "#c14343", "#7c4dff", "#63756b"][index % 6];
+}
+
 function decisionLabel(decision: Decision) {
   return {
     scale_up: "Scale up",
@@ -870,8 +1209,26 @@ function formatCount(value: number) {
   return `${Math.round(value)}`;
 }
 
+function formatMonitoringValue(value: number, unit: string) {
+  if (unit === "cores") return `${Number(value.toFixed(value >= 10 ? 1 : 2))}c`;
+  if (unit === "GiB") return `${Number(value.toFixed(value >= 10 ? 1 : 2))} GiB`;
+  if (unit === "%") return `${Number(value.toFixed(1))}%`;
+  if (unit === "pods" || unit === "nodes") return `${Math.round(value)}`;
+  return `${Number(value.toFixed(Math.abs(value) >= 10 ? 1 : 2))}`;
+}
+
 function formatTime(value: string) {
   return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+}
+
+function formatDateTime(value: string) {
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(new Date(value));
 }
 
 function formatRefreshTime(value: Date) {

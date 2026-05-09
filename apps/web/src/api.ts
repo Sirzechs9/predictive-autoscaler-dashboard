@@ -135,6 +135,51 @@ export type DashboardOverview = {
   } | null;
 };
 
+export type MonitoringPoint = {
+  timestamp: string;
+  value: number | null;
+};
+
+export type MonitoringSeries = {
+  name: string;
+  query: string;
+  points: MonitoringPoint[];
+};
+
+export type MonitoringPanel = {
+  key: string;
+  title: string;
+  unit: string;
+  series: MonitoringSeries[];
+};
+
+export type ScaleEvent = {
+  id: number;
+  timestamp: string;
+  source: string;
+  mode: AutoscalerMode;
+  direction: ManualScaleDirection;
+  target: string | null;
+  success: boolean;
+  reason: string;
+};
+
+export type MonitoringOverview = {
+  window: string;
+  step: number;
+  generated_at: string;
+  panels: MonitoringPanel[];
+  recent_scale_events: ScaleEvent[];
+};
+
+export type MonitoringQueryResponse = {
+  query: string;
+  window: string;
+  step: number;
+  generated_at: string;
+  series: MonitoringSeries[];
+};
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -220,5 +265,29 @@ export function manualScale(token: string, direction: ManualScaleDirection): Pro
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({ direction }),
+  });
+}
+
+export function getMonitoringOverview(token: string, window = "120m", step = 60): Promise<MonitoringOverview> {
+  const params = new URLSearchParams({ window, step: String(step) });
+  return request<MonitoringOverview>(`/api/monitoring/overview?${params.toString()}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+}
+
+export function runMonitoringQuery(
+  token: string,
+  query: string,
+  window = "120m",
+  step = 60,
+): Promise<MonitoringQueryResponse> {
+  return request<MonitoringQueryResponse>("/api/monitoring/query", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ query, window, step }),
   });
 }

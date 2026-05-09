@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from .auth import hash_password
 
@@ -41,6 +43,20 @@ def init_db() -> None:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS scale_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                source TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                target TEXT,
+                success INTEGER NOT NULL,
+                reason TEXT NOT NULL
             )
             """
         )
@@ -116,6 +132,62 @@ def set_autoscaler_mode(mode: str) -> None:
     if mode not in VALID_AUTOSCALER_MODES:
         raise ValueError(f"Invalid autoscaler mode: {mode}")
     set_setting("autoscaler_mode", mode)
+
+
+def record_scale_event(
+    *,
+    source: str,
+    mode: str,
+    direction: str,
+    target: str | None,
+    success: bool,
+    reason: str,
+    timestamp: str | None = None,
+) -> None:
+    event_timestamp = timestamp or datetime.now(timezone.utc).isoformat()
+    with get_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO scale_events (timestamp, source, mode, direction, target, success, reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                event_timestamp,
+                source,
+                mode,
+                direction,
+                target,
+                1 if success else 0,
+                reason,
+            ),
+        )
+
+
+def list_scale_events(limit: int = 50) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(limit, 200))
+    with get_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT id, timestamp, source, mode, direction, target, success, reason
+            FROM scale_events
+            ORDER BY datetime(timestamp) DESC, id DESC
+            LIMIT ?
+            """,
+            (safe_limit,),
+        ).fetchall()
+    return [
+        {
+            "id": row["id"],
+            "timestamp": row["timestamp"],
+            "source": row["source"],
+            "mode": row["mode"],
+            "direction": row["direction"],
+            "target": row["target"],
+            "success": bool(row["success"]),
+            "reason": row["reason"],
+        }
+        for row in rows
+    ]
 
 
 def seed_admin(connection: sqlite3.Connection) -> None:

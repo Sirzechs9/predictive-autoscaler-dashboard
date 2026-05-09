@@ -317,16 +317,19 @@ button {
   gap: 8px;
 }
 
-.drawer-nav a {
+.drawer-nav button {
+  width: 100%;
+  border: 0;
   border-radius: 8px;
+  background: transparent;
   color: #5b6a62;
   font-size: 14px;
   font-weight: 750;
   padding: 13px 14px;
-  text-decoration: none;
+  text-align: left;
 }
 
-.drawer-nav a.active {
+.drawer-nav button.active {
   background: #e4eee7;
   color: #173f35;
 }
@@ -472,6 +475,12 @@ button {
   margin-top: 34px;
 }
 
+.monitoring-dashboard {
+  display: grid;
+  gap: 18px;
+  margin-top: 34px;
+}
+
 .refresh-banner {
   border: 1px solid #efd2d2;
   border-left: 4px solid #c14343;
@@ -577,12 +586,172 @@ button {
 }
 
 .mode-note,
-.model-lock-note {
+.model-lock-note,
+.empty-note {
   margin: 0;
   color: #5f6f66;
   font-size: 13px;
   font-weight: 700;
   line-height: 1.45;
+}
+
+.monitoring-toolbar {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) auto auto auto;
+  align-items: center;
+  gap: 14px;
+}
+
+.monitoring-toolbar span,
+.monitoring-chart-card .panel-heading span {
+  color: #69776f;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.monitoring-toolbar h2 {
+  margin: 4px 0 0;
+  color: #16211c;
+  font-size: 22px;
+  line-height: 1.2;
+}
+
+.range-selector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.range-selector button,
+.refresh-button {
+  min-height: 38px;
+  border: 1px solid #d8e2da;
+  border-radius: 8px;
+  background: #fbfcfa;
+  color: #486056;
+  font-size: 12px;
+  font-weight: 850;
+  padding: 0 12px;
+}
+
+.range-selector button.active,
+.refresh-button {
+  border-color: #207858;
+  background: #207858;
+  color: #ffffff;
+}
+
+.monitoring-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.monitoring-chart-card {
+  min-width: 0;
+}
+
+.monitoring-chart-wrap {
+  width: 100%;
+  min-width: 0;
+  height: 270px;
+}
+
+.promql-panel {
+  display: grid;
+  gap: 14px;
+}
+
+.promql-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+}
+
+.promql-form textarea {
+  width: 100%;
+  min-height: 84px;
+  resize: vertical;
+  border: 1px solid #d8e2da;
+  border-radius: 8px;
+  background: #fbfcfa;
+  color: #17221d;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  line-height: 1.45;
+  outline: none;
+  padding: 12px 13px;
+}
+
+.promql-form textarea:focus {
+  border-color: #207858;
+  box-shadow: 0 0 0 4px rgba(32, 120, 88, 0.12);
+}
+
+.promql-form button {
+  min-width: 112px;
+  border: 0;
+  border-radius: 8px;
+  background: #173f35;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 850;
+  padding: 0 16px;
+}
+
+.promql-form button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.events-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.events-table {
+  width: 100%;
+  min-width: 860px;
+  border-collapse: collapse;
+}
+
+.events-table th,
+.events-table td {
+  border-bottom: 1px solid #e1e9e2;
+  color: #3f4f46;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 12px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.events-table th {
+  color: #69776f;
+  font-weight: 850;
+  text-transform: uppercase;
+}
+
+.events-table td:last-child {
+  min-width: 280px;
+}
+
+.status-pill {
+  display: inline-flex;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 850;
+  padding: 5px 8px;
+}
+
+.status-pill.ok {
+  background: #e4eee7;
+  color: #173f35;
+}
+
+.status-pill.warn {
+  background: #fff1f1;
+  color: #9b2525;
 }
 
 .manual-panel {
@@ -1125,8 +1294,14 @@ button {
   }
 
   .dashboard-columns,
-  .pattern-grid {
+  .pattern-grid,
+  .monitoring-grid {
     grid-template-columns: 1fr;
+  }
+
+  .monitoring-toolbar {
+    grid-template-columns: 1fr;
+    align-items: stretch;
   }
 }
 
@@ -1190,6 +1365,10 @@ button {
   }
 
   .manual-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .promql-form {
     grid-template-columns: 1fr;
   }
 

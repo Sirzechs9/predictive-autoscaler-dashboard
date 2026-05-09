@@ -19,7 +19,7 @@ from .dashboard import (
     load_decision_engine,
     map_engine_action,
 )
-from .db import get_active_model, get_autoscaler_mode
+from .db import get_active_model, get_autoscaler_mode, record_scale_event
 
 
 SCALE_TARGET_WORKER_IP = os.getenv("SCALE_TARGET_WORKER_IP", "10.35.29.110")
@@ -204,6 +204,15 @@ class AutoscalerService:
                 latest_error=None if result.success else result.message,
                 latest_action_at=result.finished_at if result.success else None,
             )
+            record_scale_event(
+                source="manual",
+                mode=result.mode,
+                direction=result.direction,
+                target=result.target,
+                success=result.success,
+                reason=result.message,
+                timestamp=result.finished_at,
+            )
             return result
         except ManualScaleError as exc:
             finished_at = utc_now()
@@ -221,6 +230,15 @@ class AutoscalerService:
                 latest_manual_action=result.model_dump(),
                 latest_reason=exc.detail,
                 latest_error=exc.detail,
+            )
+            record_scale_event(
+                source="manual",
+                mode=result.mode,
+                direction=result.direction,
+                target=result.target,
+                success=False,
+                reason=result.message,
+                timestamp=result.finished_at,
             )
             raise
         except Exception as exc:
@@ -240,6 +258,15 @@ class AutoscalerService:
                 latest_manual_action=result.model_dump(),
                 latest_reason=message,
                 latest_error=message,
+            )
+            record_scale_event(
+                source="manual",
+                mode=result.mode,
+                direction=result.direction,
+                target=result.target,
+                success=False,
+                reason=result.message,
+                timestamp=result.finished_at,
             )
             raise
         finally:
@@ -355,12 +382,27 @@ class AutoscalerService:
         target = self._select_worker_target(direction, current_workers)
         if not target:
             return None
+        success = False
         if action == "SCALE_OUT":
-            if self._node_manager.scale_up(target):
-                return utc_now()
+            success = bool(self._node_manager.scale_up(target))
         if action == "SCALE_IN":
-            if self._node_manager.scale_down(target):
-                return utc_now()
+            success = bool(self._node_manager.scale_down(target))
+        finished_at = utc_now()
+        record_scale_event(
+            source="auto",
+            mode="ai",
+            direction=direction,
+            target=target,
+            success=success,
+            reason=(
+                f"AI auto {direction.replace('_', ' ')} completed for {target}."
+                if success
+                else f"AI auto {direction.replace('_', ' ')} failed for {target}."
+            ),
+            timestamp=finished_at,
+        )
+        if success:
+            return finished_at
         return None
 
     def _manual_scale_ai(self, direction: str, started_at: str) -> ManualScaleResult:
