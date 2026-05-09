@@ -49,6 +49,17 @@ export type ActiveModelResponse = {
   }>;
 };
 
+export type AutoscalerMode = "ai" | "ca";
+
+export type AutoscalerModeResponse = {
+  mode: AutoscalerMode;
+  ai_actuator_state: string;
+  ca_runner_state: string;
+  ca_runner_enabled: boolean;
+  ca_runner_pid: number | null;
+  ca_runner_error: string | null;
+};
+
 export type DashboardOverview = {
   window: string;
   generated_at: string;
@@ -84,9 +95,15 @@ export type DashboardOverview = {
   };
   autoscaler: {
     state: string;
+    mode: AutoscalerMode;
     autoscale_enabled: boolean;
     actuator_enabled: boolean;
     actuator_available: boolean;
+    ai_actuator_state: string;
+    ca_runner_state: string;
+    ca_runner_enabled: boolean;
+    ca_runner_pid: number | null;
+    ca_runner_error: string | null;
     active_model: string;
     history_length: number;
     required_history: number;
@@ -162,5 +179,23 @@ export function setActiveModel(token: string, model: string): Promise<ActiveMode
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({ model }),
+  });
+}
+
+export function getAutoscalerMode(token: string): Promise<AutoscalerModeResponse> {
+  return request<AutoscalerModeResponse>("/api/autoscaler/mode", {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+}
+
+export function setAutoscalerMode(token: string, mode: AutoscalerMode): Promise<AutoscalerModeResponse> {
+  return request<AutoscalerModeResponse>("/api/autoscaler/mode", {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ mode }),
   });
 }

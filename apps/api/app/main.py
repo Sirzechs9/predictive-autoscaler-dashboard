@@ -8,8 +8,9 @@ from pydantic import BaseModel, EmailStr
 
 from .auth import create_access_token, decode_access_token, verify_password
 from .autoscaler import AutoscalerStatus, autoscaler_service
+from .ca_runner import ca_runner
 from .dashboard import DashboardOverview, MODEL_KEYS, MODEL_LABELS, ModelRegistry, build_dashboard_overview
-from .db import get_active_model, get_connection, init_db, set_active_model
+from .db import get_active_model, get_autoscaler_mode, get_connection, init_db, set_active_model, set_autoscaler_mode
 
 
 app = FastAPI(title="Predictive Autoscaler API", version="0.1.0")
@@ -61,14 +62,31 @@ class ActiveModelResponse(BaseModel):
     models: list[AvailableModelResponse]
 
 
+class AutoscalerModeRequest(BaseModel):
+    mode: str
+
+
+class AutoscalerModeResponse(BaseModel):
+    mode: str
+    ai_actuator_state: str
+    ca_runner_state: str
+    ca_runner_enabled: bool
+    ca_runner_pid: int | None
+    ca_runner_error: str | None
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     init_db()
     autoscaler_service.start()
+    mode = get_autoscaler_mode()
+    autoscaler_service.set_mode(mode)
+    ca_runner.apply_mode(mode)
 
 
 @app.on_event("shutdown")
 def on_shutdown() -> None:
+    ca_runner.stop()
     autoscaler_service.stop()
 
 
@@ -157,6 +175,9 @@ def update_active_model_endpoint(
     payload: ActiveModelRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
 ) -> ActiveModelResponse:
+    if get_autoscaler_mode() == "ca":
+        raise HTTPException(status_code=400, detail="Model selection is disabled while CA mode is active")
+
     model = payload.model
     if model not in MODEL_KEYS:
         raise HTTPException(status_code=400, detail="model must be one of pattern1, pattern2, pattern3, pattern4")
@@ -169,6 +190,27 @@ def update_active_model_endpoint(
     set_active_model(model)
     autoscaler_service.set_active_model(model)
     return build_active_model_response()
+
+
+@app.get("/api/autoscaler/mode", response_model=AutoscalerModeResponse)
+def get_autoscaler_mode_endpoint(
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> AutoscalerModeResponse:
+    return build_autoscaler_mode_response()
+
+
+@app.put("/api/autoscaler/mode", response_model=AutoscalerModeResponse)
+def update_autoscaler_mode_endpoint(
+    payload: AutoscalerModeRequest,
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> AutoscalerModeResponse:
+    mode = payload.mode
+    if mode not in {"ai", "ca"}:
+        raise HTTPException(status_code=400, detail="mode must be ai or ca")
+    set_autoscaler_mode(mode)
+    autoscaler_service.set_mode(mode)
+    ca_runner.apply_mode(mode)
+    return build_autoscaler_mode_response()
 
 
 @app.get("/api/autoscaler/status", response_model=AutoscalerStatus)
@@ -192,3 +234,17 @@ def build_active_model_response() -> ActiveModelResponse:
             )
         )
     return ActiveModelResponse(active_model=active_model, models=models)
+
+
+def build_autoscaler_mode_response() -> AutoscalerModeResponse:
+    mode = get_autoscaler_mode()
+    autoscaler_status = autoscaler_service.status()
+    ca_status = ca_runner.status()
+    return AutoscalerModeResponse(
+        mode=mode,
+        ai_actuator_state=autoscaler_status.ai_actuator_state,
+        ca_runner_state=ca_status.state,
+        ca_runner_enabled=ca_status.enabled,
+        ca_runner_pid=ca_status.pid,
+        ca_runner_error=ca_status.last_error,
+    )

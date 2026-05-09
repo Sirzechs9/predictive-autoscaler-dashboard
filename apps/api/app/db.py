@@ -11,6 +11,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT_DIR / "data"
 DB_PATH = Path(os.getenv("DATABASE_PATH", DATA_DIR / "app.db"))
 VALID_MODELS = {"pattern1", "pattern2", "pattern3", "pattern4"}
+VALID_AUTOSCALER_MODES = {"ai", "ca"}
 
 
 def get_connection() -> sqlite3.Connection:
@@ -44,6 +45,7 @@ def init_db() -> None:
             """
         )
         seed_active_model(connection)
+        seed_autoscaler_mode(connection)
         seed_admin(connection)
 
 
@@ -56,6 +58,18 @@ def seed_active_model(connection: sqlite3.Connection) -> None:
         VALUES ('active_model', ?)
         """,
         (active_model,),
+    )
+
+
+def seed_autoscaler_mode(connection: sqlite3.Connection) -> None:
+    configured = os.getenv("AUTOSCALER_MODE", "ai")
+    mode = configured if configured in VALID_AUTOSCALER_MODES else "ai"
+    connection.execute(
+        """
+        INSERT OR IGNORE INTO app_settings (key, value)
+        VALUES ('autoscaler_mode', ?)
+        """,
+        (mode,),
     )
 
 
@@ -91,6 +105,17 @@ def set_active_model(model: str) -> None:
     if model not in VALID_MODELS:
         raise ValueError(f"Invalid model: {model}")
     set_setting("active_model", model)
+
+
+def get_autoscaler_mode() -> str:
+    configured = get_setting("autoscaler_mode", os.getenv("AUTOSCALER_MODE", "ai"))
+    return configured if configured in VALID_AUTOSCALER_MODES else "ai"
+
+
+def set_autoscaler_mode(mode: str) -> None:
+    if mode not in VALID_AUTOSCALER_MODES:
+        raise ValueError(f"Invalid autoscaler mode: {mode}")
+    set_setting("autoscaler_mode", mode)
 
 
 def seed_admin(connection: sqlite3.Connection) -> None:

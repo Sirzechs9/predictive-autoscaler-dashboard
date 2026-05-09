@@ -19,7 +19,7 @@ from .dashboard import (
     load_decision_engine,
     map_engine_action,
 )
-from .db import get_active_model
+from .db import get_active_model, get_autoscaler_mode
 
 
 AVAILABLE_WORKERS = ["10.35.29.109", "10.35.29.110"]
@@ -28,9 +28,15 @@ LOOP_INTERVAL_SECONDS = int(os.getenv("AUTOSCALER_LOOP_INTERVAL_SECONDS", "60"))
 
 class AutoscalerStatus(BaseModel):
     state: str
+    mode: str
     autoscale_enabled: bool
     actuator_enabled: bool
     actuator_available: bool
+    ai_actuator_state: str
+    ca_runner_state: str
+    ca_runner_enabled: bool
+    ca_runner_pid: int | None
+    ca_runner_error: str | None
     active_model: str
     history_length: int
     required_history: int
@@ -52,6 +58,7 @@ class AutoscalerService:
     def __init__(self) -> None:
         self.autoscale_enabled = os.getenv("AUTOSCALER_ENABLED", "true").lower() == "true"
         self.actuator_enabled = os.getenv("AUTOSCALER_ACTUATOR_ENABLED", "true").lower() == "true"
+        self.mode = os.getenv("AUTOSCALER_MODE", "ai")
         self.active_model = os.getenv("AUTOSCALER_MODEL", "pattern2")
         self.history_buffer: list[dict[str, float | str]] = []
         self._lock = threading.Lock()
@@ -61,9 +68,15 @@ class AutoscalerService:
         self._node_manager: Any | None = None
         self._status = AutoscalerStatus(
             state="stopped",
+            mode=self.mode,
             autoscale_enabled=self.autoscale_enabled,
             actuator_enabled=self.actuator_enabled,
             actuator_available=False,
+            ai_actuator_state="inactive",
+            ca_runner_state="stopped",
+            ca_runner_enabled=False,
+            ca_runner_pid=None,
+            ca_runner_error=None,
             active_model=self.active_model,
             history_length=0,
             required_history=WINDOW_SIZE,
@@ -85,6 +98,7 @@ class AutoscalerService:
         if self._thread and self._thread.is_alive():
             return
         self._stop_event.clear()
+        self.mode = get_autoscaler_mode()
         self.active_model = get_active_model()
         self._engine = load_decision_engine()
         self._node_manager = self._load_node_manager()
@@ -105,13 +119,32 @@ class AutoscalerService:
 
     def status(self) -> AutoscalerStatus:
         with self._lock:
-            return self._status.model_copy()
+            status = self._status.model_copy()
+        try:
+            from .ca_runner import ca_runner
+
+            ca_status = ca_runner.status()
+            status.ca_runner_state = ca_status.state
+            status.ca_runner_enabled = ca_status.enabled
+            status.ca_runner_pid = ca_status.pid
+            status.ca_runner_error = ca_status.last_error
+        except Exception as exc:
+            status.ca_runner_state = "error"
+            status.ca_runner_error = str(exc)
+        return status
 
     def set_active_model(self, model: str) -> None:
         self.active_model = model
         self._update_status(
             active_model=model,
             latest_reason=f"Active model changed to {model}.",
+        )
+
+    def set_mode(self, mode: str) -> None:
+        self.mode = mode
+        self._update_status(
+            mode=mode,
+            latest_reason=f"Autoscaler mode changed to {mode.upper()}.",
         )
 
     def _run_loop(self) -> None:
@@ -172,6 +205,7 @@ class AutoscalerService:
             return
 
         registry = ModelRegistry()
+        self.mode = get_autoscaler_mode()
         self.active_model = get_active_model()
         predictions = registry.predict_series(self.active_model, self.history_buffer)
         prediction = predictions[-1] if predictions else None
@@ -215,6 +249,8 @@ class AutoscalerService:
     def _apply_action(self, action: str, current_workers: int) -> str | None:
         if action == "DO_NOTHING":
             return None
+        if self.mode != "ai":
+            return None
         if not self.autoscale_enabled or not self.actuator_enabled or not self._node_manager:
             return None
         if action == "SCALE_OUT" and current_workers < len(AVAILABLE_WORKERS):
@@ -255,11 +291,23 @@ class AutoscalerService:
         with self._lock:
             current = self._status.model_dump()
             current.update(updates)
+            mode = current.get("mode", self.mode)
+            ai_active = mode == "ai" and self.autoscale_enabled and self.actuator_enabled
             current["autoscale_enabled"] = self.autoscale_enabled
             current["actuator_enabled"] = self.actuator_enabled
             current["actuator_available"] = self._node_manager is not None
+            current["mode"] = mode
+            current["ai_actuator_state"] = "active" if ai_active else "monitor_only"
             current["active_model"] = self.active_model
             self._status = AutoscalerStatus(**current)
+
+    def attach_ca_status(self, ca_status: Any) -> None:
+        self._update_status(
+            ca_runner_state=ca_status.state,
+            ca_runner_enabled=ca_status.enabled,
+            ca_runner_pid=ca_status.pid,
+            ca_runner_error=ca_status.last_error,
+        )
 
 
 def utc_now() -> str:

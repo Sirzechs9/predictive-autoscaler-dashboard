@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { DashboardOverview, Decision, getDashboardOverview, getMe, login, setActiveModel, User } from "./api";
+import { AutoscalerMode, DashboardOverview, Decision, getDashboardOverview, getMe, login, setActiveModel, setAutoscalerMode, User } from "./api";
 
 const TOKEN_KEY = "predictive-autoscaler-token";
 const PATTERN_COLORS = {
@@ -235,6 +235,8 @@ function OverviewDashboard({ token }: { token: string }) {
   const [isLoading, setIsLoading] = useState(true);
   const [modelError, setModelError] = useState("");
   const [switchingModel, setSwitchingModel] = useState("");
+  const [modeError, setModeError] = useState("");
+  const [switchingMode, setSwitchingMode] = useState("");
 
   async function refreshDashboard() {
     const data = await getDashboardOverview(token);
@@ -266,6 +268,10 @@ function OverviewDashboard({ token }: { token: string }) {
 
   async function handleModelSelect(modelKey: string) {
     if (!dashboard || modelKey === dashboard.summary.active_model || switchingModel) return;
+    if (dashboard.autoscaler?.mode === "ca") {
+      setModelError("Model selection is disabled while CA mode is active.");
+      return;
+    }
     setModelError("");
     setSwitchingModel(modelKey);
     try {
@@ -275,6 +281,20 @@ function OverviewDashboard({ token }: { token: string }) {
       setModelError(err instanceof Error ? err.message : "Unable to change active model");
     } finally {
       setSwitchingModel("");
+    }
+  }
+
+  async function handleModeSelect(mode: AutoscalerMode) {
+    if (!dashboard || dashboard.autoscaler?.mode === mode || switchingMode) return;
+    setModeError("");
+    setSwitchingMode(mode);
+    try {
+      await setAutoscalerMode(token, mode);
+      await refreshDashboard();
+    } catch (err) {
+      setModeError(err instanceof Error ? err.message : "Unable to change autoscaler mode");
+    } finally {
+      setSwitchingMode("");
     }
   }
 
@@ -316,9 +336,45 @@ function OverviewDashboard({ token }: { token: string }) {
     timeLabel: formatTime(point.timestamp),
   }));
   const autoscaler = dashboard.autoscaler;
+  const mode = autoscaler?.mode ?? "ai";
+  const isCaMode = mode === "ca";
 
   return (
     <div className="overview-dashboard">
+      <section className="dashboard-panel mode-panel">
+        <div className="panel-heading compact">
+          <div>
+            <span>Autoscaler mode</span>
+            <h2>{isCaMode ? "CA actuator active" : "AI actuator active"}</h2>
+          </div>
+          <span className="unit-pill">{isCaMode ? "AI monitor-only" : "CA stopped"}</span>
+        </div>
+        <div className="mode-selector" aria-label="Select autoscaler mode">
+          <button
+            className={mode === "ai" ? "active" : ""}
+            disabled={Boolean(switchingMode)}
+            onClick={() => handleModeSelect("ai")}
+            type="button"
+          >
+            {switchingMode === "ai" ? "Switching..." : "AI predictive model"}
+          </button>
+          <button
+            className={mode === "ca" ? "active" : ""}
+            disabled={Boolean(switchingMode)}
+            onClick={() => handleModeSelect("ca")}
+            type="button"
+          >
+            {switchingMode === "ca" ? "Switching..." : "CA"}
+          </button>
+        </div>
+        {modeError ? <p className="model-error">{modeError}</p> : null}
+        <p className="mode-note">
+          {isCaMode
+            ? "CA can actuate through autoscaler.sh. AI predictions stay visible for monitoring and model selection is locked."
+            : "AI can actuate through NodeManager. CA runner is stopped while model selection remains available."}
+        </p>
+      </section>
+
       <section className="metric-grid">
         <MetricCard label="Current CPU request" value={formatCores(latest.current_cpu_req)} helper="cluster workload demand" />
         <MetricCard label="CPU capacity" value={formatCores(latest.current_cpu_cap)} helper="worker nodes only" />
@@ -327,8 +383,8 @@ function OverviewDashboard({ token }: { token: string }) {
         <MetricCard label="Pending pods" value={formatCount(latest.pending_pods)} helper="current scheduling pressure" tone={latest.pending_pods > 0 ? "warn" : "ok"} />
         <MetricCard label="Active model" value={activeModel?.name ?? latest.active_model} helper={activeModel?.status ?? "configured"} />
         <MetricCard label="Recommendation" value={decisionLabel(latest.latest_decision)} helper="guardrail approved" tone={decisionTone(latest.latest_decision)} />
-        <MetricCard label="Autoscaler" value={autoscaler?.state ?? "unknown"} helper={autoscaler?.autoscale_enabled ? "always on" : "disabled"} tone={autoscaler?.state === "error" ? "warn" : "neutral"} />
-        <MetricCard label="Actuator" value={autoscaler?.actuator_enabled ? "Enabled" : "Safe mode"} helper={autoscaler?.actuator_available ? "NodeManager found" : "NodeManager missing"} tone={autoscaler?.actuator_enabled && autoscaler?.actuator_available ? "ok" : "neutral"} />
+        <MetricCard label="Autoscaler" value={autoscaler?.state ?? "unknown"} helper={isCaMode ? "CA selected" : "AI selected"} tone={autoscaler?.state === "error" ? "warn" : "neutral"} />
+        <MetricCard label="Actuator" value={formatActuatorState(autoscaler)} helper={formatRunnerState(autoscaler)} tone={isCaMode || autoscaler?.ai_actuator_state === "active" ? "ok" : "neutral"} />
         <MetricCard label="History buffer" value={`${autoscaler?.history_length ?? 0}/${autoscaler?.required_history ?? 30}`} helper="points for AI input" />
       </section>
 
@@ -393,7 +449,7 @@ function OverviewDashboard({ token }: { token: string }) {
             {dashboard.models.map((model) => (
               <button
                 className={model.active ? "active" : ""}
-                disabled={model.status !== "ready" || Boolean(switchingModel)}
+                disabled={isCaMode || model.status !== "ready" || Boolean(switchingModel)}
                 key={model.key}
                 onClick={() => handleModelSelect(model.key)}
                 type="button"
@@ -402,6 +458,7 @@ function OverviewDashboard({ token }: { token: string }) {
               </button>
             ))}
           </div>
+          {isCaMode ? <p className="model-lock-note">Model selection is locked in CA mode. Predictions continue for monitoring only.</p> : null}
           {modelError ? <p className="model-error">{modelError}</p> : null}
           <div className="model-list">
             {dashboard.models.map((model) => (
@@ -439,6 +496,10 @@ function OverviewDashboard({ token }: { token: string }) {
             <div>
               <dt>Actuator</dt>
               <dd>{formatActuatorState(autoscaler)}</dd>
+            </div>
+            <div>
+              <dt>CA runner</dt>
+              <dd>{formatRunnerState(autoscaler)}</dd>
             </div>
             <div>
               <dt>Usable CPU capacity</dt>
@@ -554,10 +615,32 @@ function decisionTone(decision: Decision) {
 }
 
 function formatActuatorState(autoscaler: DashboardOverview["autoscaler"]) {
-  if (!autoscaler?.actuator_available) {
+  if (!autoscaler) {
+    return "Unknown";
+  }
+  if (autoscaler.mode === "ca") {
+    return autoscaler.ca_runner_state === "running" ? "CA actuator active" : "CA selected";
+  }
+  if (!autoscaler.actuator_available) {
     return "NodeManager unavailable";
   }
-  return autoscaler.actuator_enabled ? "NodeManager active" : "Safe mode";
+  return autoscaler.ai_actuator_state === "active" ? "AI actuator active" : "AI monitor-only";
+}
+
+function formatRunnerState(autoscaler: DashboardOverview["autoscaler"]) {
+  if (!autoscaler) {
+    return "status unavailable";
+  }
+  if (autoscaler.mode === "ai") {
+    return "CA stopped";
+  }
+  if (!autoscaler.ca_runner_enabled) {
+    return "CA runner disabled";
+  }
+  if (autoscaler.ca_runner_pid) {
+    return `pid ${autoscaler.ca_runner_pid}`;
+  }
+  return autoscaler.ca_runner_error ?? autoscaler.ca_runner_state;
 }
 
 function formatCores(value: number) {

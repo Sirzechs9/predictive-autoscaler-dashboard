@@ -441,6 +441,47 @@ button {
   padding: 22px;
 }
 
+.mode-panel {
+  display: grid;
+  gap: 12px;
+}
+
+.mode-selector {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mode-selector button {
+  min-height: 44px;
+  border: 1px solid #d8e2da;
+  border-radius: 8px;
+  background: #fbfcfa;
+  color: #486056;
+  font-size: 14px;
+  font-weight: 850;
+}
+
+.mode-selector button.active {
+  border-color: #207858;
+  background: #207858;
+  color: #ffffff;
+}
+
+.mode-selector button:disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
+.mode-note,
+.model-lock-note {
+  margin: 0;
+  color: #5f6f66;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
 .chart-panel {
   min-width: 0;
 }
@@ -634,6 +675,10 @@ button {
   padding: 10px 12px;
   font-size: 13px;
   font-weight: 750;
+}
+
+.model-lock-note {
+  margin-bottom: 12px;
 }
 
 .model-row {
