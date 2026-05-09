@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CartesianGrid,
   Legend,
@@ -11,6 +11,8 @@ import {
 import { AutoscalerMode, DashboardOverview, Decision, getDashboardOverview, getMe, login, setActiveModel, setAutoscalerMode, User } from "./api";
 
 const TOKEN_KEY = "predictive-autoscaler-token";
+const DASHBOARD_WINDOW = "120m";
+const DASHBOARD_REFRESH_MS = 30_000;
 const PATTERN_COLORS = {
   pattern1_prediction: "#7c4dff",
   pattern2_prediction: "#f0b429",
@@ -233,38 +235,62 @@ function OverviewDashboard({ token }: { token: string }) {
   const [dashboard, setDashboard] = useState<DashboardOverview | null>(null);
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [refreshError, setRefreshError] = useState("");
+  const isMountedRef = useRef(false);
+  const hasDashboardRef = useRef(false);
+  const inFlightRef = useRef(false);
   const [modelError, setModelError] = useState("");
   const [switchingModel, setSwitchingModel] = useState("");
   const [modeError, setModeError] = useState("");
   const [switchingMode, setSwitchingMode] = useState("");
 
-  async function refreshDashboard() {
-    const data = await getDashboardOverview(token);
-    setDashboard(data);
-  }
+  const refreshDashboard = useCallback(
+    async ({ silent = false, force = false }: { silent?: boolean; force?: boolean } = {}) => {
+      if (inFlightRef.current && !force) return;
+      inFlightRef.current = true;
+      if (!silent) {
+        setIsLoading(true);
+        setError("");
+      }
+
+      try {
+        const data = await getDashboardOverview(token, DASHBOARD_WINDOW);
+        if (!isMountedRef.current) return;
+        hasDashboardRef.current = true;
+        setDashboard(data);
+        setLastUpdated(new Date());
+        setRefreshError("");
+        setError("");
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        const message = err instanceof Error ? err.message : "Unable to load dashboard";
+        if (!silent || !hasDashboardRef.current) {
+          setError(message);
+        } else {
+          setRefreshError(message);
+        }
+      } finally {
+        inFlightRef.current = false;
+        if (isMountedRef.current && !silent) setIsLoading(false);
+      }
+    },
+    [token],
+  );
 
   useEffect(() => {
-    let isMounted = true;
-    setIsLoading(true);
-    setError("");
-
-    getDashboardOverview(token)
-      .then((data) => {
-        if (!isMounted) return;
-        setDashboard(data);
-      })
-      .catch((err) => {
-        if (!isMounted) return;
-        setError(err instanceof Error ? err.message : "Unable to load dashboard");
-      })
-      .finally(() => {
-        if (isMounted) setIsLoading(false);
-      });
+    isMountedRef.current = true;
+    hasDashboardRef.current = false;
+    void refreshDashboard({ silent: false, force: true });
+    const intervalId = window.setInterval(() => {
+      void refreshDashboard({ silent: true });
+    }, DASHBOARD_REFRESH_MS);
 
     return () => {
-      isMounted = false;
+      isMountedRef.current = false;
+      window.clearInterval(intervalId);
     };
-  }, [token]);
+  }, [refreshDashboard]);
 
   async function handleModelSelect(modelKey: string) {
     if (!dashboard || modelKey === dashboard.summary.active_model || switchingModel) return;
@@ -276,7 +302,7 @@ function OverviewDashboard({ token }: { token: string }) {
     setSwitchingModel(modelKey);
     try {
       await setActiveModel(token, modelKey);
-      await refreshDashboard();
+      await refreshDashboard({ silent: true, force: true });
     } catch (err) {
       setModelError(err instanceof Error ? err.message : "Unable to change active model");
     } finally {
@@ -290,7 +316,7 @@ function OverviewDashboard({ token }: { token: string }) {
     setSwitchingMode(mode);
     try {
       await setAutoscalerMode(token, mode);
-      await refreshDashboard();
+      await refreshDashboard({ silent: true, force: true });
     } catch (err) {
       setModeError(err instanceof Error ? err.message : "Unable to change autoscaler mode");
     } finally {
@@ -324,7 +350,7 @@ function OverviewDashboard({ token }: { token: string }) {
     return (
       <section className="dashboard-state">
         <h2>No metrics in this window</h2>
-        <p>Prometheus responded, but there are no aligned data points for the last 60 minutes.</p>
+        <p>Prometheus responded, but there are no aligned data points for the last 2 hours.</p>
       </section>
     );
   }
@@ -341,13 +367,19 @@ function OverviewDashboard({ token }: { token: string }) {
 
   return (
     <div className="overview-dashboard">
+      {refreshError ? (
+        <div className="refresh-banner" role="status">
+          Live refresh failed. Showing the latest cached dashboard data. {refreshError}
+        </div>
+      ) : null}
+
       <section className="dashboard-panel mode-panel">
         <div className="panel-heading compact">
           <div>
             <span>Autoscaler mode</span>
             <h2>{isCaMode ? "CA actuator active" : "AI actuator active"}</h2>
           </div>
-          <span className="unit-pill">{isCaMode ? "AI monitor-only" : "CA stopped"}</span>
+          <span className="unit-pill">{lastUpdated ? `Live · ${formatRefreshTime(lastUpdated)}` : "Live"}</span>
         </div>
         <div className="mode-selector" aria-label="Select autoscaler mode">
           <button
@@ -391,7 +423,7 @@ function OverviewDashboard({ token }: { token: string }) {
       <section className="dashboard-panel chart-panel">
         <div className="panel-heading">
           <div>
-            <span>Last 60 minutes</span>
+            <span>Last 2 hours</span>
             <h2>CPU request vs 5-minute prediction</h2>
           </div>
           <div className={`decision-badge ${latest.latest_decision}`}>{decisionLabel(latest.latest_decision)}</div>
@@ -667,6 +699,14 @@ function formatDateTime(value: string) {
     month: "short",
     day: "numeric",
   }).format(new Date(value));
+}
+
+function formatRefreshTime(value: Date) {
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(value);
 }
 
 function formatModelInput(dashboard: DashboardOverview) {

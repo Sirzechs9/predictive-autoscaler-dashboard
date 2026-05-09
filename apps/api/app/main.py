@@ -158,7 +158,7 @@ def me(current_user: Annotated[dict, Depends(get_current_user)]) -> UserResponse
 @app.get("/api/dashboard/overview", response_model=DashboardOverview)
 def dashboard_overview(
     current_user: Annotated[dict, Depends(get_current_user)],
-    window: str = "60m",
+    window: str = "120m",
 ) -> DashboardOverview:
     return build_dashboard_overview(window=window)
 

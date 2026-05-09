@@ -156,7 +156,7 @@ export function getMe(token: string): Promise<User> {
   });
 }
 
-export function getDashboardOverview(token: string, window = "60m"): Promise<DashboardOverview> {
+export function getDashboardOverview(token: string, window = "120m"): Promise<DashboardOverview> {
   return request<DashboardOverview>(`/api/dashboard/overview?window=${encodeURIComponent(window)}`, {
     headers: {
       Authorization: `Bearer ${token}`,

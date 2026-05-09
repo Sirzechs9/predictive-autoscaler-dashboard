@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import os
 import importlib.util
+import threading
 import time
 import warnings
 from datetime import datetime, timezone
@@ -36,6 +37,7 @@ DEFAULT_MODEL_DIR = Path(__file__).resolve().parents[1] / "models"
 DEFAULT_PROMETHEUS_URL = "http://10.35.29.108:30002"
 WINDOW_SIZE = 30
 WORKER_NODE_FILTER = 'node!~".*master.*|.*control-plane.*"'
+DASHBOARD_STEP_SECONDS = 60
 
 DEFAULT_PROMQL = {
     "cpu_req": f'sum(kube_pod_container_resource_requests{{resource="cpu",unit="core",{WORKER_NODE_FILTER}}})',
@@ -120,24 +122,39 @@ class DashboardOverview(BaseModel):
     autoscaler: dict[str, Any] | None = None
 
 
-def build_dashboard_overview(window: str = "60m") -> DashboardOverview:
+def build_dashboard_overview(window: str = "120m") -> DashboardOverview:
     window_seconds = parse_window(window)
     end = int(time.time())
-    start = end - window_seconds
-    step = max(60, window_seconds // 60)
+    visible_start = end - window_seconds
+    warmup_seconds = max(0, WINDOW_SIZE - 1) * DASHBOARD_STEP_SECONDS
+    query_start = visible_start - warmup_seconds
 
-    feature_series = fetch_prometheus_features(start=start, end=end, step=step)
-    aligned = align_feature_series(feature_series)
-    if not aligned:
+    feature_series = fetch_prometheus_features(start=query_start, end=end, step=DASHBOARD_STEP_SECONDS)
+    prediction_points = align_feature_series(feature_series)
+    if not prediction_points:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Prometheus returned no dashboard data for the selected window",
+        )
+    aligned = [
+        point
+        for point in prediction_points
+        if iso_timestamp_to_epoch(point["timestamp"]) >= visible_start
+    ]
+    if not aligned:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Prometheus returned no visible dashboard data for the selected window",
         )
 
     registry = ModelRegistry()
     active_model = registry.active_model_key
     predictions_by_model = {
-        key: registry.predict_series(key, aligned)
+        key: registry.trim_predictions_to_visible(
+            predictions=registry.predict_series(key, prediction_points),
+            points=prediction_points,
+            visible_start=visible_start,
+        )
         for key in MODEL_KEYS
     }
     active_predictions = predictions_by_model.get(active_model, [])
@@ -332,6 +349,12 @@ def align_feature_series(series: dict[str, list[tuple[int, float]]]) -> list[dic
     return aligned
 
 
+def iso_timestamp_to_epoch(value: float | str) -> int:
+    if isinstance(value, (int, float)):
+        return int(value)
+    return int(datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp())
+
+
 class ModelRegistry:
     def __init__(self) -> None:
         self.active_model_key = get_active_model()
@@ -378,6 +401,18 @@ class ModelRegistry:
             predictions.append(self._predict_point(bundle, window))
         return predictions
 
+    def trim_predictions_to_visible(
+        self,
+        predictions: list[float | None],
+        points: list[dict[str, float | str]],
+        visible_start: int,
+    ) -> list[float | None]:
+        return [
+            prediction
+            for prediction, point in zip(predictions, points)
+            if iso_timestamp_to_epoch(point["timestamp"]) >= visible_start
+        ]
+
     def _status_for(self, key: str) -> Literal["unavailable", "error"]:
         error = self._load_errors.get(key)
         return "error" if error and not error.startswith("Model file not found") else "unavailable"
@@ -409,6 +444,13 @@ class ModelRegistry:
             self._load_errors[key] = f"Target scaler file not found: {target_scaler_path}"
             return None
 
+        cache_key = self._model_cache_key(model_path, input_scaler_path, target_scaler_path)
+        with _MODEL_CACHE_LOCK:
+            cached = _MODEL_CACHE.get(cache_key)
+        if cached:
+            self._models[key] = cached
+            return cached
+
         try:
             try:
                 import keras  # type: ignore
@@ -416,15 +458,24 @@ class ModelRegistry:
                 from tensorflow import keras  # type: ignore
             import joblib  # type: ignore
 
-            self._models[key] = ModelBundle(
+            bundle = ModelBundle(
                 model=keras.models.load_model(model_path, compile=False),
                 input_scaler=joblib.load(input_scaler_path),
                 target_scaler=joblib.load(target_scaler_path),
             )
-            return self._models[key]
+            with _MODEL_CACHE_LOCK:
+                _MODEL_CACHE[cache_key] = bundle
+            self._models[key] = bundle
+            return bundle
         except Exception as exc:  # pragma: no cover - depends on installed ML runtime/model files
             self._load_errors[key] = str(exc)
             return None
+
+    def _model_cache_key(self, model_path: Path, input_scaler_path: Path, target_scaler_path: Path) -> str:
+        return "|".join(
+            str(path.resolve())
+            for path in (model_path, input_scaler_path, target_scaler_path)
+        )
 
     def _model_path(self, key: str) -> Path:
         configured = os.getenv(MODEL_ENV_PATHS[key])
@@ -499,6 +550,10 @@ class ModelBundle(BaseModel):
 
     class Config:
         arbitrary_types_allowed = True
+
+
+_MODEL_CACHE: dict[str, ModelBundle] = {}
+_MODEL_CACHE_LOCK = threading.Lock()
 
 
 def scaler_values(scaler: Any, attribute: str) -> list[float] | None:

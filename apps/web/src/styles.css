@@ -380,6 +380,18 @@ button {
   margin-top: 34px;
 }
 
+.refresh-banner {
+  border: 1px solid #efd2d2;
+  border-left: 4px solid #c14343;
+  border-radius: 8px;
+  background: #fff7f7;
+  color: #9b2525;
+  font-size: 13px;
+  font-weight: 750;
+  line-height: 1.45;
+  padding: 12px 14px;
+}
+
 .metric-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
