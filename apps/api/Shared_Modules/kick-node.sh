@@ -11,11 +11,47 @@ fi
 
 TARGET_NODE="$1"
 SSH_USER="testuser"
+KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
+export KUBECONFIG
+
+kubectl_cmd() {
+  if [[ -n "${KUBE_CONTEXT:-}" ]]; then
+    kubectl --context "${KUBE_CONTEXT}" "$@"
+  else
+    kubectl "$@"
+  fi
+}
+
+require_kubectl_access() {
+  set +e
+  if [[ -n "${KUBE_CONTEXT:-}" ]]; then
+    kubectl config get-contexts "${KUBE_CONTEXT}" >/dev/null 2>&1
+  else
+    kubectl_cmd config current-context >/dev/null 2>&1
+  fi
+  CONTEXT_STATUS=$?
+  kubectl_cmd get nodes >/dev/null 2>&1
+  NODES_STATUS=$?
+  set -e
+
+  if [[ "${CONTEXT_STATUS}" -ne 0 ]]; then
+    echo "[!] kubectl has no active context."
+    echo "[!] Set KUBECONFIG=/path/to/admin.conf or KUBE_CONTEXT=<context-name> before starting the API."
+    echo "[!] Current KUBECONFIG=${KUBECONFIG}"
+    exit 1
+  fi
+  if [[ "${NODES_STATUS}" -ne 0 ]]; then
+    echo "[!] kubectl cannot reach the Kubernetes API with KUBECONFIG=${KUBECONFIG}"
+    exit 1
+  fi
+}
 
 echo "[*] Kicking node: ${TARGET_NODE}"
 
+require_kubectl_access
+
 # 1) ดึง IP ก่อนลบ node
-HOST_IP="$(kubectl get node "${TARGET_NODE}" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null || true)"
+HOST_IP="$(kubectl_cmd get node "${TARGET_NODE}" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null || true)"
 if [[ -n "$HOST_IP" ]]; then
   echo "[*] Node IP = ${HOST_IP}"
 else
@@ -24,9 +60,9 @@ fi
 
 # 2) cordon + drain 
 echo "[*] Cordon & drain node: ${TARGET_NODE}"
-kubectl cordon "${TARGET_NODE}" || true
+kubectl_cmd cordon "${TARGET_NODE}" || true
 
-kubectl drain "${TARGET_NODE}" \
+kubectl_cmd drain "${TARGET_NODE}" \
   --ignore-daemonsets \
   --delete-emptydir-data \
   --grace-period=30 \
@@ -34,7 +70,7 @@ kubectl drain "${TARGET_NODE}" \
 
 # 3) delete node 
 echo "[*] Deleting node from cluster..."
-kubectl delete node "${TARGET_NODE}" || true
+kubectl_cmd delete node "${TARGET_NODE}" || true
 
 # 4) Remote reset
 if [[ -n "$HOST_IP" ]]; then

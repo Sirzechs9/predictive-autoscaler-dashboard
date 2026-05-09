@@ -160,6 +160,7 @@ class CARunner:
         self._process = subprocess.Popen(
             ["bash", str(self.script_path)],
             cwd=str(self.script_path.parent),
+            env=self._command_env(),
             start_new_session=True,
         )
         self._last_error = None
@@ -188,6 +189,7 @@ class CARunner:
         completed = subprocess.run(
             ["bash", str(script_path), target],
             cwd=str(script_path.parent),
+            env=self._command_env(),
             check=False,
         )
         if completed.returncode != 0:
@@ -199,9 +201,10 @@ class CARunner:
     def _select_scale_in_node_locked(self) -> str | None:
         try:
             completed = subprocess.run(
-                ["kubectl", "get", "nodes", "--no-headers"],
+                self._kubectl_cmd("get", "nodes", "--no-headers"),
                 check=False,
                 capture_output=True,
+                env=self._command_env(),
                 text=True,
             )
         except Exception as exc:
@@ -217,6 +220,20 @@ class CARunner:
             if line.split() and line.split()[0] not in protected
         ]
         return candidates[-1] if candidates else None
+
+    def _command_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        if not env.get("KUBECONFIG"):
+            env["KUBECONFIG"] = str(Path.home() / ".kube" / "config")
+        return env
+
+    def _kubectl_cmd(self, *args: str) -> list[str]:
+        cmd = ["kubectl"]
+        kube_context = os.environ.get("KUBE_CONTEXT")
+        if kube_context:
+            cmd.extend(["--context", kube_context])
+        cmd.extend(args)
+        return cmd
 
 
 class ManualCAResult(BaseModel):

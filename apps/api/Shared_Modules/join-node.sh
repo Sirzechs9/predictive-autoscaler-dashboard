@@ -11,17 +11,55 @@ fi
 
 STANDBY_HOST="$1"
 SSH_USER="testuser"
+CONTROL_PLANE_HOST="${CONTROL_PLANE_HOST:-10.35.29.108}"
+CONTROL_PLANE_SSH_USER="${CONTROL_PLANE_SSH_USER:-testuser}"
+KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
+export KUBECONFIG
+
+kubectl_cmd() {
+  if [[ -n "${KUBE_CONTEXT:-}" ]]; then
+    kubectl --context "${KUBE_CONTEXT}" "$@"
+  else
+    kubectl "$@"
+  fi
+}
+
+require_kubectl_access() {
+  set +e
+  if [[ -n "${KUBE_CONTEXT:-}" ]]; then
+    kubectl config get-contexts "${KUBE_CONTEXT}" >/dev/null 2>&1
+  else
+    kubectl_cmd config current-context >/dev/null 2>&1
+  fi
+  CONTEXT_STATUS=$?
+  kubectl_cmd get nodes >/dev/null 2>&1
+  NODES_STATUS=$?
+  set -e
+
+  if [[ "${CONTEXT_STATUS}" -ne 0 ]]; then
+    echo "[!] kubectl has no active context."
+    echo "[!] Set KUBECONFIG=/path/to/admin.conf or KUBE_CONTEXT=<context-name> before starting the API."
+    echo "[!] Current KUBECONFIG=${KUBECONFIG}"
+    exit 1
+  fi
+  if [[ "${NODES_STATUS}" -ne 0 ]]; then
+    echo "[!] kubectl cannot reach the Kubernetes API with KUBECONFIG=${KUBECONFIG}"
+    exit 1
+  fi
+}
 
 echo "==============================================="
 echo "[*] START join-node.sh for host: ${STANDBY_HOST}"
 echo "==============================================="
+
+require_kubectl_access
 
 # ---------------------------------------------------------
 # 1) เก็บรายชื่อ node ก่อน join
 # ---------------------------------------------------------
 echo "[*] Snapshot nodes BEFORE join..."
 BEFORE_NODES=$(mktemp)
-kubectl get nodes --no-headers -o custom-columns=NAME:.metadata.name > "$BEFORE_NODES"
+kubectl_cmd get nodes --no-headers -o custom-columns=NAME:.metadata.name > "$BEFORE_NODES"
 
 echo "[*] BEFORE nodes:"
 cat "$BEFORE_NODES"
@@ -30,7 +68,12 @@ cat "$BEFORE_NODES"
 # 2) Get fresh kubeadm join command
 # ---------------------------------------------------------
 echo "[*] Getting fresh kubeadm join command from control-plane..."
-JOIN_CMD="$(kubeadm token create --print-join-command)"
+if command -v kubeadm >/dev/null 2>&1; then
+  JOIN_CMD="$(kubeadm token create --print-join-command)"
+else
+  echo "[*] Local kubeadm not found; requesting join command from ${CONTROL_PLANE_SSH_USER}@${CONTROL_PLANE_HOST}"
+  JOIN_CMD="$(ssh -o StrictHostKeyChecking=no "${CONTROL_PLANE_SSH_USER}@${CONTROL_PLANE_HOST}" "sudo kubeadm token create --print-join-command")"
+fi
 
 # ---------------------------------------------------------
 # 3) Join node ผ่าน SSH
@@ -48,7 +91,7 @@ echo "[*] Join command sent. Waiting for node to register..."
 NEW_NODE=""
 for i in {1..30}; do   # 60 รอบ × 5 วินาที = 5 นาที
   CURRENT_NODES=$(mktemp)
-  kubectl get nodes --no-headers -o custom-columns=NAME:.metadata.name > "$CURRENT_NODES"
+  kubectl_cmd get nodes --no-headers -o custom-columns=NAME:.metadata.name > "$CURRENT_NODES"
 
   # หา node ใหม่
   CANDIDATE=$(grep -vxFf "$BEFORE_NODES" "$CURRENT_NODES" || true)
@@ -59,10 +102,10 @@ for i in {1..30}; do   # 60 รอบ × 5 วินาที = 5 นาที
 
     # label ทันที เพื่อให้ scheduler ใช้ node ได้
     echo "[*] Labeling node $NEW_NODE as role=loadgen"
-    kubectl label node "$NEW_NODE" role=loadgen --overwrite || true
+    kubectl_cmd label node "$NEW_NODE" role=loadgen --overwrite || true
 
     # ตรวจสถานะ Ready
-    READY=$(kubectl get node "$NEW_NODE" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' || true)
+    READY=$(kubectl_cmd get node "$NEW_NODE" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' || true)
 
     if [[ "$READY" == "True" ]]; then
       echo "[✓] New node is Ready: $NEW_NODE"
