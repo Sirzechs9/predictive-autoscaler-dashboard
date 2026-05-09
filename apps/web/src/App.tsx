@@ -13,6 +13,7 @@ import { AutoscalerMode, DashboardOverview, Decision, getDashboardOverview, getM
 const TOKEN_KEY = "predictive-autoscaler-token";
 const DASHBOARD_WINDOW = "120m";
 const DASHBOARD_REFRESH_MS = 30_000;
+const SCALE_TARGET_WORKER_IP = "10.35.29.110";
 const PATTERN_COLORS = {
   pattern1_prediction: "#7c4dff",
   pattern2_prediction: "#f0b429",
@@ -194,40 +195,74 @@ function LoginScreen({ onSignIn }: { onSignIn: (email: string, password: string)
 }
 
 function DashboardShell({ token, user, onSignOut }: { token: string; user: User; onSignOut: () => void }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [menuOpen]);
+
   return (
     <main className="dashboard-shell">
-      <aside className="sidebar">
-        <div className="brand-row">
-          <span className="brand-mark">PA</span>
-          <div>
-            <p className="brand-name">Predictive Autoscaler</p>
-            <p className="brand-subtitle">Phase 1</p>
-          </div>
-        </div>
-        <nav>
-          <a className="active" href="#overview">Overview</a>
-          <a href="#monitoring">Monitoring</a>
-          <a href="#models">Models</a>
-          <a href="#alerts">Alerts</a>
-          <a href="#settings">Settings</a>
-        </nav>
-      </aside>
+      <NavigationDrawer
+        isOpen={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        onSignOut={onSignOut}
+      />
 
       <section className="dashboard-main">
         <header className="topbar">
-          <div>
-            <p className="eyebrow">Predictive overview</p>
-            <h1>Cluster readiness dashboard</h1>
+          <div className="topbar-title">
+            <button className="menu-button" onClick={() => setMenuOpen(true)} type="button" aria-label="Open navigation menu">
+              <span />
+              <span />
+              <span />
+            </button>
+            <div>
+              <p className="eyebrow">Predictive overview</p>
+              <h1>Cluster readiness dashboard</h1>
+            </div>
           </div>
           <div className="user-menu">
             <span>{user.name}</span>
-            <button onClick={onSignOut} type="button">Sign out</button>
           </div>
         </header>
 
         <OverviewDashboard token={token} />
       </section>
     </main>
+  );
+}
+
+function NavigationDrawer({ isOpen, onClose, onSignOut }: { isOpen: boolean; onClose: () => void; onSignOut: () => void }) {
+  return (
+    <div className={`drawer-layer ${isOpen ? "open" : ""}`} aria-hidden={!isOpen}>
+      <button className="drawer-backdrop" onClick={onClose} type="button" aria-label="Close navigation menu" />
+      <aside className="drawer-panel" role="dialog" aria-modal="true" aria-label="Navigation menu">
+        <div className="drawer-header">
+          <div className="brand-row">
+            <span className="brand-mark">PA</span>
+            <div>
+              <p className="brand-name">Predictive Autoscaler</p>
+              <p className="brand-subtitle">Control console</p>
+            </div>
+          </div>
+          <button className="drawer-close" onClick={onClose} type="button" aria-label="Close navigation menu">Close</button>
+        </div>
+        <nav className="drawer-nav">
+          <a className="active" href="#overview" onClick={onClose}>Overview</a>
+          <a href="#monitoring" onClick={onClose}>Monitoring</a>
+          <a href="#alerts" onClick={onClose}>Alerts</a>
+        </nav>
+        <button className="drawer-signout" onClick={onSignOut} type="button">Sign out</button>
+      </aside>
+    </div>
   );
 }
 
@@ -247,6 +282,7 @@ function OverviewDashboard({ token }: { token: string }) {
   const [manualError, setManualError] = useState("");
   const [manualResult, setManualResult] = useState<ManualScaleResponse | null>(null);
   const [manualDirection, setManualDirection] = useState<ManualScaleDirection | "">("");
+  const [confirmDirection, setConfirmDirection] = useState<ManualScaleDirection | "">("");
 
   const refreshDashboard = useCallback(
     async ({ silent = false, force = false }: { silent?: boolean; force?: boolean } = {}) => {
@@ -329,16 +365,10 @@ function OverviewDashboard({ token }: { token: string }) {
 
   async function handleManualScale(direction: ManualScaleDirection) {
     if (!dashboard || manualDirection) return;
-    const modeLabel = isCaMode ? "CA scripts" : "AI NodeManager";
-    const actionLabel = direction === "scale_out" ? "scale out" : "scale in";
-    const confirmed = window.confirm(
-      `Force ${actionLabel} using ${modeLabel}?\n\nThis will run a real cluster scaling command.`,
-    );
-    if (!confirmed) return;
-
     setManualError("");
     setManualResult(null);
     setManualDirection(direction);
+    setConfirmDirection("");
     try {
       const result = await manualScale(token, direction);
       setManualResult(result);
@@ -431,7 +461,7 @@ function OverviewDashboard({ token }: { token: string }) {
         {modeError ? <p className="model-error">{modeError}</p> : null}
         <p className="mode-note">
           {isCaMode
-            ? "CA can actuate through autoscaler.sh. AI predictions stay visible for monitoring and model selection is locked."
+            ? "CA runs as a local backend loop and actuates the elastic worker through the master node. AI predictions stay visible for monitoring."
             : "AI can actuate through NodeManager. CA runner is stopped while model selection remains available."}
         </p>
       </section>
@@ -461,7 +491,7 @@ function OverviewDashboard({ token }: { token: string }) {
           <button
             className="scale-out"
             disabled={manualDisabled}
-            onClick={() => handleManualScale("scale_out")}
+            onClick={() => setConfirmDirection("scale_out")}
             type="button"
           >
             {manualDirection === "scale_out" ? "Scaling out..." : "Force scale out"}
@@ -469,7 +499,7 @@ function OverviewDashboard({ token }: { token: string }) {
           <button
             className="scale-in"
             disabled={manualDisabled}
-            onClick={() => handleManualScale("scale_in")}
+            onClick={() => setConfirmDirection("scale_in")}
             type="button"
           >
             {manualDirection === "scale_in" ? "Scaling in..." : "Force scale in"}
@@ -489,6 +519,16 @@ function OverviewDashboard({ token }: { token: string }) {
           </div>
         ) : null}
       </section>
+
+      {confirmDirection ? (
+        <ManualScaleConfirmModal
+          direction={confirmDirection}
+          isBusy={Boolean(manualDirection)}
+          mode={mode}
+          onCancel={() => setConfirmDirection("")}
+          onConfirm={() => handleManualScale(confirmDirection)}
+        />
+      ) : null}
 
       <section className="dashboard-panel chart-panel">
         <div className="panel-heading">
@@ -618,24 +658,74 @@ function OverviewDashboard({ token }: { token: string }) {
           </dl>
         </div>
       </section>
+    </div>
+  );
+}
 
-      <section className="dashboard-panel timeline-panel">
-        <div className="panel-heading compact">
-          <div>
-            <span>Recent scaling timeline</span>
-            <h2>Recommendation-only events</h2>
-          </div>
+function ManualScaleConfirmModal({
+  direction,
+  isBusy,
+  mode,
+  onCancel,
+  onConfirm,
+}: {
+  direction: ManualScaleDirection;
+  isBusy: boolean;
+  mode: AutoscalerMode;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const isScaleOut = direction === "scale_out";
+  const actionLabel = isScaleOut ? "Force scale out" : "Force scale in";
+  const modeLabel = mode === "ca" ? "CA local loop" : "AI predictive model";
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !isBusy) {
+        onCancel();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isBusy, onCancel]);
+
+  return (
+    <div className="modal-layer" role="presentation">
+      <button className="modal-backdrop" disabled={isBusy} onClick={onCancel} type="button" aria-label="Cancel manual scale action" />
+      <section className="scale-modal" role="dialog" aria-modal="true" aria-labelledby="scale-modal-title">
+        <div className={`scale-modal-icon ${isScaleOut ? "scale-out" : "scale-in"}`}>
+          {isScaleOut ? "+" : "-"}
         </div>
-        <div className="timeline-list">
-          {dashboard.timeline.map((event) => (
-            <div className="timeline-item" key={`${event.timestamp}-${event.decision}`}>
-              <span className={`timeline-dot ${event.decision}`} />
-              <div>
-                <strong>{event.label}</strong>
-                <span>{formatDateTime(event.timestamp)}</span>
-              </div>
-            </div>
-          ))}
+        <div>
+          <span className="scale-modal-kicker">Real cluster command</span>
+          <h2 id="scale-modal-title">{actionLabel}</h2>
+          <p>
+            This will run through <strong>{modeLabel}</strong> and target only the elastic worker
+            <strong> {SCALE_TARGET_WORKER_IP}</strong>.
+          </p>
+        </div>
+        <dl className="scale-modal-details">
+          <div>
+            <dt>Mode</dt>
+            <dd>{mode === "ca" ? "CA" : "AI"}</dd>
+          </div>
+          <div>
+            <dt>Target</dt>
+            <dd>{SCALE_TARGET_WORKER_IP}</dd>
+          </div>
+          <div>
+            <dt>Direction</dt>
+            <dd>{isScaleOut ? "Join elastic worker" : "Kick elastic worker"}</dd>
+          </div>
+        </dl>
+        <div className="scale-modal-warning">
+          Confirm only when the Kubernetes master and worker SSH path are ready.
+        </div>
+        <div className="scale-modal-actions">
+          <button className="secondary" disabled={isBusy} onClick={onCancel} type="button">Cancel</button>
+          <button className={isScaleOut ? "scale-out" : "scale-in"} disabled={isBusy} onClick={onConfirm} type="button">
+            {isBusy ? "Running..." : `Run ${isScaleOut ? "scale out" : "scale in"}`}
+          </button>
         </div>
       </section>
     </div>
@@ -782,15 +872,6 @@ function formatCount(value: number) {
 
 function formatTime(value: string) {
   return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(new Date(value));
-}
-
-function formatDateTime(value: string) {
-  return new Intl.DateTimeFormat(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    month: "short",
-    day: "numeric",
-  }).format(new Date(value));
 }
 
 function formatRefreshTime(value: Date) {
