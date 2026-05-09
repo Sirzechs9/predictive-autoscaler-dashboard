@@ -41,6 +41,12 @@ class NodeManager:
         control_plane_user = os.environ.get("CONTROL_PLANE_SSH_USER")
         if control_plane_user:
             values["CONTROL_PLANE_SSH_USER"] = control_plane_user
+        worker_user = os.environ.get("WORKER_SSH_USER")
+        if worker_user:
+            values["WORKER_SSH_USER"] = worker_user
+        worker_ssh_options = os.environ.get("WORKER_SSH_OPTIONS")
+        if worker_ssh_options:
+            values["WORKER_SSH_OPTIONS"] = worker_ssh_options
         return " ".join(f"{key}={shlex.quote(value)}" for key, value in values.items() if value)
 
     def _remote_kubectl_cmd_string(self, *args):

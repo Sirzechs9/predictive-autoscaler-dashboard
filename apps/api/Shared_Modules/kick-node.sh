@@ -10,7 +10,9 @@ if [ $# -ne 1 ]; then
 fi
 
 TARGET_NODE="$1"
-SSH_USER="testuser"
+SSH_USER="${WORKER_SSH_USER:-testuser}"
+WORKER_SSH_OPTIONS="${WORKER_SSH_OPTIONS:--o StrictHostKeyChecking=no}"
+read -r -a WORKER_SSH_ARGS <<< "${WORKER_SSH_OPTIONS}"
 KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
 export KUBECONFIG
 
@@ -76,23 +78,23 @@ kubectl_cmd delete node "${TARGET_NODE}" || true
 if [[ -n "$HOST_IP" ]]; then
   echo "[*] Resetting worker $TARGET_NODE on $HOST_IP..."
 
-  ssh -o StrictHostKeyChecking=no "${SSH_USER}@${HOST_IP}" "
+  ssh "${WORKER_SSH_ARGS[@]}" "${SSH_USER}@${HOST_IP}" "
     echo '[*] kubeadm reset -f';
-    sudo kubeadm reset -f || true;
+    sudo -n kubeadm reset -f || true;
 
     echo '[*] Stop kubelet';
-    sudo systemctl stop kubelet || true;
+    sudo -n systemctl stop kubelet || true;
 
     echo '[*] Cleaning kubelet, cni cache AND CONFIG';
-    sudo rm -rf /var/lib/kubelet /var/lib/cni /etc/cni/net.d || true;
+    sudo -n rm -rf /var/lib/kubelet /var/lib/cni /etc/cni/net.d || true;
 
     echo '[*] Removing leftover CNI interfaces';
-    sudo ip link delete cni0 2>/dev/null || true;
-    sudo ip link delete flannel.1 2>/dev/null || true;
-    sudo ip link delete tunl0 2>/dev/null || true; 
+    sudo -n ip link delete cni0 2>/dev/null || true;
+    sudo -n ip link delete flannel.1 2>/dev/null || true;
+    sudo -n ip link delete tunl0 2>/dev/null || true;
 
     echo '[*] Restart containerd';
-    sudo systemctl restart containerd || true;
+    sudo -n systemctl restart containerd || true;
 
     echo '[✓] Worker cleaned and ready for next join';
   "

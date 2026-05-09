@@ -49,6 +49,8 @@ export PROMETHEUS_URL=http://10.35.29.108:30002
 export REMOTE_CONTROL_PLANE_ENABLED=true
 export CONTROL_PLANE_HOST=10.35.29.108
 export CONTROL_PLANE_SSH_USER=<your-master-ssh-user>
+export WORKER_SSH_USER=testuser
+export WORKER_SSH_OPTIONS="-o StrictHostKeyChecking=no"
 export REMOTE_KUBECONFIG=/etc/kubernetes/admin.conf
 export AUTOSCALER_ACTUATOR_ENABLED=true
 export CA_RUNNER_ENABLED=true
@@ -59,8 +61,9 @@ export CA_RUNNER_ENABLED=true
 Requirements for remote execution:
 
 - Your laptop must be able to SSH to the master without an interactive password prompt.
-- The master user must be allowed to run `kubectl` with `REMOTE_KUBECONFIG`, and `sudo kubeadm token create --print-join-command`.
+- The master user must be allowed to run `kubectl` with `REMOTE_KUBECONFIG`, and `sudo -n kubeadm token create --print-join-command`.
 - The master must be able to SSH to standby workers such as `10.35.29.110` for join/reset commands.
+- Worker sudoers must allow the commands used by `join-node.sh` and `kick-node.sh` with `sudo -n`, so scaling fails fast instead of hanging on a password prompt.
 - AI mode manual/auto scale streams the local `join-node.sh` and `kick-node.sh` to the master over SSH.
 - CA mode runs its CA-style loop locally inside the API process, fetches cluster state through remote `kubectl`, and streams the same scripts to the master only when it needs to scale.
 - The repo does not need to exist on the master for either AI mode or CA mode.

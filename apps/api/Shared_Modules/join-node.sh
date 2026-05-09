@@ -10,7 +10,9 @@ if [ $# -ne 1 ]; then
 fi
 
 STANDBY_HOST="$1"
-SSH_USER="testuser"
+SSH_USER="${WORKER_SSH_USER:-testuser}"
+WORKER_SSH_OPTIONS="${WORKER_SSH_OPTIONS:--o StrictHostKeyChecking=no}"
+read -r -a WORKER_SSH_ARGS <<< "${WORKER_SSH_OPTIONS}"
 CONTROL_PLANE_HOST="${CONTROL_PLANE_HOST:-10.35.29.108}"
 CONTROL_PLANE_SSH_USER="${CONTROL_PLANE_SSH_USER:-testuser}"
 KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
@@ -69,19 +71,19 @@ cat "$BEFORE_NODES"
 # ---------------------------------------------------------
 echo "[*] Getting fresh kubeadm join command from control-plane..."
 if command -v kubeadm >/dev/null 2>&1; then
-  JOIN_CMD="$(kubeadm token create --print-join-command)"
+  JOIN_CMD="$(sudo -n kubeadm token create --print-join-command)"
 else
   echo "[*] Local kubeadm not found; requesting join command from ${CONTROL_PLANE_SSH_USER}@${CONTROL_PLANE_HOST}"
-  JOIN_CMD="$(ssh -o StrictHostKeyChecking=no "${CONTROL_PLANE_SSH_USER}@${CONTROL_PLANE_HOST}" "sudo kubeadm token create --print-join-command")"
+  JOIN_CMD="$(ssh -o StrictHostKeyChecking=no "${CONTROL_PLANE_SSH_USER}@${CONTROL_PLANE_HOST}" "sudo -n kubeadm token create --print-join-command")"
 fi
 
 # ---------------------------------------------------------
 # 3) Join node ผ่าน SSH
 # ---------------------------------------------------------
 echo "[*] Running join on remote host..."
-echo "[COMMAND] sudo ${JOIN_CMD}"
+echo "[COMMAND] sudo -n ${JOIN_CMD}"
 
-ssh -o StrictHostKeyChecking=no "${SSH_USER}@${STANDBY_HOST}" "sudo ${JOIN_CMD}"
+ssh "${WORKER_SSH_ARGS[@]}" "${SSH_USER}@${STANDBY_HOST}" "sudo -n ${JOIN_CMD}"
 
 echo "[*] Join command sent. Waiting for node to register..."
 
