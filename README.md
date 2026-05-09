@@ -61,12 +61,10 @@ Requirements for remote execution:
 - Your laptop must be able to SSH to the master without an interactive password prompt.
 - The master user must be allowed to run `kubectl` with `REMOTE_KUBECONFIG`, and `sudo kubeadm token create --print-join-command`.
 - The master must be able to SSH to standby workers such as `10.35.29.110` for join/reset commands.
-- AI mode manual/auto scale streams the local `join-node.sh` and `kick-node.sh` to the master over SSH, so the repo does not need to exist on the master for AI mode.
-- CA mode starts the long-running `autoscaler.sh` on the master. For CA mode, clone this repo on the master and set `REMOTE_SHARED_MODULES_PATH`, for example:
-
-```bash
-export REMOTE_SHARED_MODULES_PATH=/home/<your-master-ssh-user>/AI_Predictive/apps/api/Shared_Modules
-```
+- AI mode manual/auto scale streams the local `join-node.sh` and `kick-node.sh` to the master over SSH.
+- CA mode runs its CA-style loop locally inside the API process, fetches cluster state through remote `kubectl`, and streams the same scripts to the master only when it needs to scale.
+- The repo does not need to exist on the master for either AI mode or CA mode.
+- Optional CA tuning envs: `CA_CHECK_INTERVAL_SECONDS`, `CA_PENDING_THRESHOLD`, `CA_LOW_CPU_THRESHOLD`, `CA_LOW_CPU_STABLE`, `CA_STANDBY_WORKERS`, and `CA_PROTECTED_NODES`.
 
 For a safe dry run, set `AUTOSCALER_ACTUATOR_ENABLED=false` and `CA_RUNNER_ENABLED=false`; the dashboard still monitors Prometheus and model output.
 
