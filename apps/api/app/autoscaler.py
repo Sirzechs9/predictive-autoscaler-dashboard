@@ -19,10 +19,10 @@ from .dashboard import (
     load_decision_engine,
     map_engine_action,
 )
+from .db import get_active_model
 
 
 AVAILABLE_WORKERS = ["10.35.29.109", "10.35.29.110"]
-MODEL_KEY = os.getenv("AUTOSCALER_MODEL", "pattern2")
 LOOP_INTERVAL_SECONDS = int(os.getenv("AUTOSCALER_LOOP_INTERVAL_SECONDS", "60"))
 
 
@@ -52,7 +52,7 @@ class AutoscalerService:
     def __init__(self) -> None:
         self.autoscale_enabled = os.getenv("AUTOSCALER_ENABLED", "true").lower() == "true"
         self.actuator_enabled = os.getenv("AUTOSCALER_ACTUATOR_ENABLED", "true").lower() == "true"
-        self.active_model = MODEL_KEY
+        self.active_model = os.getenv("AUTOSCALER_MODEL", "pattern2")
         self.history_buffer: list[dict[str, float | str]] = []
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -85,6 +85,7 @@ class AutoscalerService:
         if self._thread and self._thread.is_alive():
             return
         self._stop_event.clear()
+        self.active_model = get_active_model()
         self._engine = load_decision_engine()
         self._node_manager = self._load_node_manager()
         self._update_status(
@@ -105,6 +106,13 @@ class AutoscalerService:
     def status(self) -> AutoscalerStatus:
         with self._lock:
             return self._status.model_copy()
+
+    def set_active_model(self, model: str) -> None:
+        self.active_model = model
+        self._update_status(
+            active_model=model,
+            latest_reason=f"Active model changed to {model}.",
+        )
 
     def _run_loop(self) -> None:
         self._seed_history()
@@ -164,6 +172,7 @@ class AutoscalerService:
             return
 
         registry = ModelRegistry()
+        self.active_model = get_active_model()
         predictions = registry.predict_series(self.active_model, self.history_buffer)
         prediction = predictions[-1] if predictions else None
         if prediction is None:
@@ -249,6 +258,7 @@ class AutoscalerService:
             current["autoscale_enabled"] = self.autoscale_enabled
             current["actuator_enabled"] = self.actuator_enabled
             current["actuator_available"] = self._node_manager is not None
+            current["active_model"] = self.active_model
             self._status = AutoscalerStatus(**current)
 
 

@@ -8,8 +8,8 @@ from pydantic import BaseModel, EmailStr
 
 from .auth import create_access_token, decode_access_token, verify_password
 from .autoscaler import AutoscalerStatus, autoscaler_service
-from .dashboard import DashboardOverview, build_dashboard_overview
-from .db import get_connection, init_db
+from .dashboard import DashboardOverview, MODEL_KEYS, MODEL_LABELS, ModelRegistry, build_dashboard_overview
+from .db import get_active_model, get_connection, init_db, set_active_model
 
 
 app = FastAPI(title="Predictive Autoscaler API", version="0.1.0")
@@ -42,6 +42,23 @@ class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserResponse
+
+
+class ActiveModelRequest(BaseModel):
+    model: str
+
+
+class AvailableModelResponse(BaseModel):
+    key: str
+    name: str
+    ready: bool
+    active: bool
+    reason: str | None = None
+
+
+class ActiveModelResponse(BaseModel):
+    active_model: str
+    models: list[AvailableModelResponse]
 
 
 @app.on_event("startup")
@@ -128,6 +145,50 @@ def dashboard_overview(
     return build_dashboard_overview(window=window)
 
 
+@app.get("/api/models/active", response_model=ActiveModelResponse)
+def get_active_model_endpoint(
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> ActiveModelResponse:
+    return build_active_model_response()
+
+
+@app.put("/api/models/active", response_model=ActiveModelResponse)
+def update_active_model_endpoint(
+    payload: ActiveModelRequest,
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> ActiveModelResponse:
+    model = payload.model
+    if model not in MODEL_KEYS:
+        raise HTTPException(status_code=400, detail="model must be one of pattern1, pattern2, pattern3, pattern4")
+
+    registry = ModelRegistry()
+    if not registry.model_ready(model):
+        reason = registry.model_error(model) or "Model is unavailable"
+        raise HTTPException(status_code=400, detail=f"Cannot activate {model}: {reason}")
+
+    set_active_model(model)
+    autoscaler_service.set_active_model(model)
+    return build_active_model_response()
+
+
 @app.get("/api/autoscaler/status", response_model=AutoscalerStatus)
 def autoscaler_status(current_user: Annotated[dict, Depends(get_current_user)]) -> AutoscalerStatus:
     return autoscaler_service.status()
+
+
+def build_active_model_response() -> ActiveModelResponse:
+    active_model = get_active_model()
+    registry = ModelRegistry()
+    models = []
+    for key in MODEL_KEYS:
+        ready = registry.model_ready(key)
+        models.append(
+            AvailableModelResponse(
+                key=key,
+                name=MODEL_LABELS[key],
+                ready=ready,
+                active=key == active_model,
+                reason=None if ready else registry.model_error(key),
+            )
+        )
+    return ActiveModelResponse(active_model=active_model, models=models)

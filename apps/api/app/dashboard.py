@@ -13,6 +13,8 @@ import httpx
 from fastapi import HTTPException, status
 from pydantic import BaseModel
 
+from .db import get_active_model
+
 
 warnings.filterwarnings("ignore", category=UserWarning, module="sklearn")
 
@@ -332,7 +334,7 @@ def align_feature_series(series: dict[str, list[tuple[int, float]]]) -> list[dic
 
 class ModelRegistry:
     def __init__(self) -> None:
-        self.active_model_key = os.getenv("ACTIVE_MODEL", "pattern2")
+        self.active_model_key = get_active_model()
         if self.active_model_key not in MODEL_KEYS:
             self.active_model_key = "pattern2"
         self.lookback_steps = int(os.getenv("MODEL_LOOKBACK_STEPS", str(WINDOW_SIZE)))
@@ -379,6 +381,13 @@ class ModelRegistry:
     def _status_for(self, key: str) -> Literal["unavailable", "error"]:
         error = self._load_errors.get(key)
         return "error" if error and not error.startswith("Model file not found") else "unavailable"
+
+    def model_ready(self, key: str) -> bool:
+        return self._load_model(key) is not None
+
+    def model_error(self, key: str) -> str | None:
+        self._load_model(key)
+        return self._load_errors.get(key)
 
     def _load_model(self, key: str) -> "ModelBundle | None":
         if key in self._models:

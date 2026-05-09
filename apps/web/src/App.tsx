@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { DashboardOverview, Decision, getDashboardOverview, getMe, login, User } from "./api";
+import { DashboardOverview, Decision, getDashboardOverview, getMe, login, setActiveModel, User } from "./api";
 
 const TOKEN_KEY = "predictive-autoscaler-token";
 const PATTERN_COLORS = {
@@ -17,6 +17,12 @@ const PATTERN_COLORS = {
   pattern3_prediction: "#2c6fbb",
   pattern4_prediction: "#c14343",
 };
+const PATTERN_CHARTS = [
+  { key: "pattern1", dataKey: "pattern1_prediction", name: "Pattern 1", color: PATTERN_COLORS.pattern1_prediction },
+  { key: "pattern2", dataKey: "pattern2_prediction", name: "Pattern 2", color: PATTERN_COLORS.pattern2_prediction },
+  { key: "pattern3", dataKey: "pattern3_prediction", name: "Pattern 3", color: PATTERN_COLORS.pattern3_prediction },
+  { key: "pattern4", dataKey: "pattern4_prediction", name: "Pattern 4", color: PATTERN_COLORS.pattern4_prediction },
+];
 
 type SessionState =
   | { status: "loading"; user: null; token: null }
@@ -227,6 +233,13 @@ function OverviewDashboard({ token }: { token: string }) {
   const [dashboard, setDashboard] = useState<DashboardOverview | null>(null);
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const [modelError, setModelError] = useState("");
+  const [switchingModel, setSwitchingModel] = useState("");
+
+  async function refreshDashboard() {
+    const data = await getDashboardOverview(token);
+    setDashboard(data);
+  }
 
   useEffect(() => {
     let isMounted = true;
@@ -250,6 +263,20 @@ function OverviewDashboard({ token }: { token: string }) {
       isMounted = false;
     };
   }, [token]);
+
+  async function handleModelSelect(modelKey: string) {
+    if (!dashboard || modelKey === dashboard.summary.active_model || switchingModel) return;
+    setModelError("");
+    setSwitchingModel(modelKey);
+    try {
+      await setActiveModel(token, modelKey);
+      await refreshDashboard();
+    } catch (err) {
+      setModelError(err instanceof Error ? err.message : "Unable to change active model");
+    } finally {
+      setSwitchingModel("");
+    }
+  }
 
   if (isLoading) {
     return (
@@ -332,24 +359,25 @@ function OverviewDashboard({ token }: { token: string }) {
         <div className="panel-heading">
           <div>
             <span>Model comparison graph</span>
-            <h2>Pattern prediction comparison</h2>
+            <h2>Pattern prediction grid</h2>
           </div>
           <span className="unit-pill">5-minute CPU request forecast</span>
         </div>
 
-        <div className="chart-wrap">
-          <LineChart className="chart-canvas" width={900} height={360} data={chartData} margin={{ top: 16, right: 22, left: 0, bottom: 4 }}>
-            <CartesianGrid stroke="#e3ebe4" vertical={false} />
-            <XAxis dataKey="timeLabel" tick={{ fill: "#69776f", fontSize: 12 }} tickLine={false} axisLine={false} minTickGap={28} />
-            <YAxis tick={{ fill: "#69776f", fontSize: 12 }} tickFormatter={(value) => `${value}c`} tickLine={false} axisLine={false} width={42} />
-            <Tooltip content={<ChartTooltip />} />
-            <Legend wrapperStyle={{ fontSize: 13 }} />
-            <Line type="monotone" dataKey="cpu_req" name="Current CPU request" stroke="#173f35" strokeWidth={3} dot={false} />
-            <Line type="monotone" dataKey="pattern1_prediction" name="Pattern 1" stroke={PATTERN_COLORS.pattern1_prediction} strokeWidth={2.5} dot={false} strokeDasharray="8 5" connectNulls />
-            <Line type="monotone" dataKey="pattern2_prediction" name="Pattern 2 active" stroke={PATTERN_COLORS.pattern2_prediction} strokeWidth={4} dot={false} strokeDasharray="8 5" connectNulls />
-            <Line type="monotone" dataKey="pattern3_prediction" name="Pattern 3" stroke={PATTERN_COLORS.pattern3_prediction} strokeWidth={2.5} dot={false} strokeDasharray="8 5" connectNulls />
-            <Line type="monotone" dataKey="pattern4_prediction" name="Pattern 4" stroke={PATTERN_COLORS.pattern4_prediction} strokeWidth={2.5} dot={false} strokeDasharray="8 5" connectNulls />
-          </LineChart>
+        <div className="pattern-grid">
+          {PATTERN_CHARTS.map((pattern) => {
+            const model = dashboard.models.find((item) => item.key === pattern.key);
+            return (
+              <PatternChart
+                active={model?.active ?? false}
+                color={pattern.color}
+                data={chartData}
+                dataKey={pattern.dataKey}
+                key={pattern.key}
+                name={pattern.name}
+              />
+            );
+          })}
         </div>
       </section>
 
@@ -361,6 +389,20 @@ function OverviewDashboard({ token }: { token: string }) {
               <h2>Four workload patterns</h2>
             </div>
           </div>
+          <div className="model-selector" aria-label="Select active model">
+            {dashboard.models.map((model) => (
+              <button
+                className={model.active ? "active" : ""}
+                disabled={model.status !== "ready" || Boolean(switchingModel)}
+                key={model.key}
+                onClick={() => handleModelSelect(model.key)}
+                type="button"
+              >
+                {switchingModel === model.key ? "Switching..." : model.name}
+              </button>
+            ))}
+          </div>
+          {modelError ? <p className="model-error">{modelError}</p> : null}
           <div className="model-list">
             {dashboard.models.map((model) => (
               <div className={`model-row ${model.active ? "active" : ""}`} key={model.key}>
@@ -433,6 +475,44 @@ function OverviewDashboard({ token }: { token: string }) {
           ))}
         </div>
       </section>
+    </div>
+  );
+}
+
+function PatternChart({
+  active,
+  color,
+  data,
+  dataKey,
+  name,
+}: {
+  active: boolean;
+  color: string;
+  data: Array<DashboardOverview["series"][number] & { timeLabel: string }>;
+  dataKey: string;
+  name: string;
+}) {
+  return (
+    <div className={`pattern-card ${active ? "active" : ""}`}>
+      <div className="pattern-card-header">
+        <div>
+          <span>Workload pattern</span>
+          <strong>{name}</strong>
+        </div>
+        {active ? <b>Active</b> : null}
+      </div>
+      <div className="pattern-chart-wrap">
+        <LineChart width={360} height={230} data={data} margin={{ top: 10, right: 12, left: -10, bottom: 0 }}>
+          <CartesianGrid stroke="#e3ebe4" vertical={false} />
+          <XAxis dataKey="timeLabel" tick={{ fill: "#69776f", fontSize: 11 }} tickLine={false} axisLine={false} minTickGap={32} />
+          <YAxis tick={{ fill: "#69776f", fontSize: 11 }} tickFormatter={(value) => `${value}c`} tickLine={false} axisLine={false} width={38} />
+          <Tooltip content={<ChartTooltip />} />
+          <Legend wrapperStyle={{ fontSize: 11 }} />
+          <Line type="monotone" dataKey="cpu_req" name="Current CPU request" stroke="#173f35" strokeWidth={2.4} dot={false} />
+          <Line type="monotone" dataKey={dataKey} name={`${name} prediction`} stroke={color} strokeWidth={active ? 3.4 : 2.6} dot={false} strokeDasharray="8 5" connectNulls />
+          <Line type="monotone" dataKey="cpu_cap" name="CPU capacity" stroke="#9aa9a0" strokeWidth={1.8} dot={false} strokeDasharray="2 6" />
+        </LineChart>
+      </div>
     </div>
   );
 }

@@ -38,6 +38,17 @@ export type ModelStatus = {
   reason: string | null;
 };
 
+export type ActiveModelResponse = {
+  active_model: string;
+  models: Array<{
+    key: string;
+    name: string;
+    ready: boolean;
+    active: boolean;
+    reason: string | null;
+  }>;
+};
+
 export type DashboardOverview = {
   window: string;
   generated_at: string;
@@ -133,5 +144,23 @@ export function getDashboardOverview(token: string, window = "60m"): Promise<Das
     headers: {
       Authorization: `Bearer ${token}`,
     },
+  });
+}
+
+export function getActiveModel(token: string): Promise<ActiveModelResponse> {
+  return request<ActiveModelResponse>("/api/models/active", {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+}
+
+export function setActiveModel(token: string, model: string): Promise<ActiveModelResponse> {
+  return request<ActiveModelResponse>("/api/models/active", {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ model }),
   });
 }

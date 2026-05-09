@@ -512,6 +512,60 @@ button {
   max-width: 100%;
 }
 
+.pattern-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.pattern-card {
+  min-width: 0;
+  border: 1px solid #e1e9e2;
+  border-radius: 8px;
+  background: #fbfcfa;
+  padding: 14px;
+}
+
+.pattern-card.active {
+  border-color: #91b7a5;
+  background: #edf6f0;
+}
+
+.pattern-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.pattern-card-header span {
+  color: #69776f;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.pattern-card-header strong {
+  display: block;
+  margin-top: 3px;
+  color: #16211c;
+  font-size: 16px;
+}
+
+.pattern-card-header b {
+  border-radius: 999px;
+  background: #207858;
+  color: #ffffff;
+  font-size: 11px;
+  padding: 6px 9px;
+}
+
+.pattern-chart-wrap {
+  width: 100%;
+  overflow-x: hidden;
+  overflow-y: hidden;
+}
+
 .chart-tooltip {
   display: grid;
   gap: 6px;
@@ -542,6 +596,44 @@ button {
 .model-list {
   display: grid;
   gap: 10px;
+}
+
+.model-selector {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.model-selector button {
+  min-height: 38px;
+  border: 1px solid #d8e2da;
+  border-radius: 8px;
+  background: #fbfcfa;
+  color: #486056;
+  font-size: 12px;
+  font-weight: 850;
+}
+
+.model-selector button.active {
+  border-color: #207858;
+  background: #207858;
+  color: #ffffff;
+}
+
+.model-selector button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.model-error {
+  margin: 0 0 14px;
+  border-left: 4px solid #c14343;
+  background: #fff1f1;
+  color: #9b2525;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 750;
 }
 
 .model-row {
@@ -737,6 +829,7 @@ button {
   }
 
   .dashboard-columns,
+  .pattern-grid,
   .timeline-list {
     grid-template-columns: 1fr;
   }
@@ -793,6 +886,14 @@ button {
 
   .chart-canvas {
     max-width: none;
+  }
+
+  .pattern-chart-wrap {
+    overflow-x: auto;
+  }
+
+  .model-selector {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .guardrail-metrics dd {
