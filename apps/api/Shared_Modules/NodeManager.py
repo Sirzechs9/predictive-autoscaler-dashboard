@@ -121,6 +121,12 @@ class NodeManager:
         print(f"\n[Manager] order scale out for machine IP: {node_ip}")
 
         return self._run_script("join-node.sh", node_ip)
+
+    def can_scale_up(self, node_ip):
+        return self.get_node_name(node_ip) is None
+
+    def can_scale_down(self, node_ip):
+        return self.get_node_name(node_ip) is not None
     
     def scale_down(self, node_ip):
         
@@ -159,8 +165,9 @@ class NodeManager:
                 )
 
             for line in output.splitlines():
-                if ip_address in line:
-                    return line.split()[1]
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == ip_address:
+                    return parts[1]
 
         except Exception as exc:
             print(f"⚠️ kubectl could not resolve node name: {exc}")

@@ -44,9 +44,10 @@ class CARunner:
         self.pending_threshold = int(os.getenv("CA_PENDING_THRESHOLD", "2"))
         self.low_cpu_threshold = int(os.getenv("CA_LOW_CPU_THRESHOLD", "25"))
         self.low_cpu_stable = int(os.getenv("CA_LOW_CPU_STABLE", "3"))
+        self.scale_target_worker_ip = os.getenv("SCALE_TARGET_WORKER_IP", "10.35.29.110")
         self.standby_workers = [
             value.strip()
-            for value in os.getenv("CA_STANDBY_WORKERS", "10.35.29.110").split(",")
+            for value in os.getenv("CA_STANDBY_WORKERS", self.scale_target_worker_ip).split(",")
             if value.strip()
         ]
         self.protected_nodes = [
@@ -294,17 +295,12 @@ class CARunner:
         return len([line for line in completed.stdout.splitlines() if line.split()])
 
     def _select_scale_in_node(self) -> str | None:
-        completed = self._run_kubectl("get", "nodes", "--no-headers")
-        if completed.returncode != 0:
-            self._set_status(last_error=completed.stderr.strip() or "kubectl get nodes failed")
+        if self.scale_target_worker_ip in self.protected_nodes:
             return None
-        protected = set(self.protected_nodes)
-        candidates = [
-            line.split()[0]
-            for line in completed.stdout.splitlines()
-            if line.split() and line.split()[0] not in protected
-        ]
-        return candidates[-1] if candidates else None
+        node_name = self._node_name_for_ip(self.scale_target_worker_ip)
+        if node_name and node_name not in set(self.protected_nodes):
+            return node_name
+        return None
 
     def _node_internal_ip(self, node_name: str) -> str | None:
         completed = self._run_kubectl(
@@ -318,6 +314,22 @@ class CARunner:
             return None
         value = completed.stdout.strip()
         return value or None
+
+    def _node_name_for_ip(self, ip_address: str) -> str | None:
+        completed = self._run_kubectl(
+            "get",
+            "nodes",
+            "-o",
+            'jsonpath={range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address} {.metadata.name}{"\\n"}{end}',
+        )
+        if completed.returncode != 0:
+            self._set_status(last_error=completed.stderr.strip() or "kubectl get nodes failed")
+            return None
+        for line in completed.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == ip_address:
+                return parts[1]
+        return None
 
     def _run_script(self, script_path: Path, target: str) -> bool:
         if not script_path.exists():
@@ -373,8 +385,12 @@ class CARunner:
         )
 
     def _next_standby_worker(self) -> str | None:
+        if self._node_name_for_ip(self.scale_target_worker_ip):
+            return None
         with self._lock:
-            return self.standby_workers[0] if self.standby_workers else None
+            if self.scale_target_worker_ip not in self.standby_workers:
+                self.standby_workers.insert(0, self.scale_target_worker_ip)
+            return self.scale_target_worker_ip
 
     def _remove_standby_worker(self, worker: str) -> None:
         with self._lock:

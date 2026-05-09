@@ -52,6 +52,9 @@ export CONTROL_PLANE_SSH_USER=<your-master-ssh-user>
 export WORKER_SSH_USER=testuser
 export WORKER_SSH_OPTIONS="-o StrictHostKeyChecking=no"
 export REMOTE_KUBECONFIG=/etc/kubernetes/admin.conf
+export SCALE_TARGET_WORKER_IP=10.35.29.110
+export PROTECTED_WORKER_IPS=10.35.29.109
+export CA_STANDBY_WORKERS=10.35.29.110
 export AUTOSCALER_ACTUATOR_ENABLED=true
 export CA_RUNNER_ENABLED=true
 
@@ -67,6 +70,7 @@ Requirements for remote execution:
 - AI mode manual/auto scale streams the local `join-node.sh` and `kick-node.sh` to the master over SSH.
 - CA mode runs its CA-style loop locally inside the API process, fetches cluster state through remote `kubectl`, and streams the same scripts to the master only when it needs to scale.
 - The repo does not need to exist on the master for either AI mode or CA mode.
+- Demo scaling is locked to one elastic worker by default: base worker `10.35.29.109` is protected, and only `10.35.29.110` can be joined or kicked.
 - Optional CA tuning envs: `CA_CHECK_INTERVAL_SECONDS`, `CA_PENDING_THRESHOLD`, `CA_LOW_CPU_THRESHOLD`, `CA_LOW_CPU_STABLE`, `CA_STANDBY_WORKERS`, and `CA_PROTECTED_NODES`.
 
 For a safe dry run, set `AUTOSCALER_ACTUATOR_ENABLED=false` and `CA_RUNNER_ENABLED=false`; the dashboard still monitors Prometheus and model output.

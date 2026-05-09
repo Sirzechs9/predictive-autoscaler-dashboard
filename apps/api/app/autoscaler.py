@@ -22,7 +22,8 @@ from .dashboard import (
 from .db import get_active_model, get_autoscaler_mode
 
 
-AVAILABLE_WORKERS = ["10.35.29.109", "10.35.29.110"]
+SCALE_TARGET_WORKER_IP = os.getenv("SCALE_TARGET_WORKER_IP", "10.35.29.110")
+AVAILABLE_WORKERS = [SCALE_TARGET_WORKER_IP]
 PROTECTED_WORKER_IPS = [
     value.strip()
     for value in os.getenv("PROTECTED_WORKER_IPS", "10.35.29.109").split(",")
@@ -372,10 +373,11 @@ class AutoscalerService:
         if not self._node_manager:
             raise ManualScaleError(400, "NodeManager is unavailable")
 
-        current_workers = int(fetch_prometheus_decision_metrics().get("current_workers", 0))
-        target = self._select_worker_target(direction, current_workers)
+        target = self._select_worker_target(direction, 0)
         if not target:
-            raise ManualScaleError(400, f"No available target for {direction.replace('_', ' ')}")
+            if direction == "scale_out":
+                raise ManualScaleError(400, f"Target worker {SCALE_TARGET_WORKER_IP} is already joined")
+            raise ManualScaleError(400, f"Target worker {SCALE_TARGET_WORKER_IP} is not joined")
 
         success = (
             self._node_manager.scale_up(target)
@@ -401,10 +403,11 @@ class AutoscalerService:
     def _manual_scale_ca(self, direction: str, started_at: str) -> ManualScaleResult:
         from .ca_runner import ca_runner
 
-        current_workers = int(fetch_prometheus_decision_metrics().get("current_workers", 0))
-        scale_out_target = self._select_worker_target("scale_out", current_workers) if direction == "scale_out" else None
+        if not self._node_manager:
+            self._node_manager = self._load_node_manager()
+        scale_out_target = self._select_worker_target("scale_out", 0) if direction == "scale_out" else None
         if direction == "scale_out" and not scale_out_target:
-            raise ManualScaleError(400, "No standby worker is available for CA manual scale out")
+            raise ManualScaleError(400, f"Target worker {SCALE_TARGET_WORKER_IP} is already joined")
         try:
             ca_result = ca_runner.manual_scale(
                 direction=direction,
@@ -417,17 +420,14 @@ class AutoscalerService:
 
     def _select_worker_target(self, direction: str, current_workers: int) -> str | None:
         if direction == "scale_out":
-            if current_workers < len(AVAILABLE_WORKERS):
-                return AVAILABLE_WORKERS[current_workers]
-            return None
+            if self._node_manager and hasattr(self._node_manager, "can_scale_up"):
+                return SCALE_TARGET_WORKER_IP if self._node_manager.can_scale_up(SCALE_TARGET_WORKER_IP) else None
+            return SCALE_TARGET_WORKER_IP
         if direction == "scale_in":
-            if current_workers <= 0:
+            if SCALE_TARGET_WORKER_IP in PROTECTED_WORKER_IPS:
                 return None
-            target_index = current_workers - 1
-            if target_index < len(AVAILABLE_WORKERS):
-                target = AVAILABLE_WORKERS[target_index]
-                if target not in PROTECTED_WORKER_IPS:
-                    return target
+            if self._node_manager and hasattr(self._node_manager, "can_scale_down"):
+                return SCALE_TARGET_WORKER_IP if self._node_manager.can_scale_down(SCALE_TARGET_WORKER_IP) else None
         return None
 
     def _load_node_manager(self) -> Any | None:
