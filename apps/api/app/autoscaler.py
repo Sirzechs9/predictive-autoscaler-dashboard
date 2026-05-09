@@ -23,6 +23,11 @@ from .db import get_active_model, get_autoscaler_mode
 
 
 AVAILABLE_WORKERS = ["10.35.29.109", "10.35.29.110"]
+PROTECTED_WORKER_IPS = [
+    value.strip()
+    for value in os.getenv("PROTECTED_WORKER_IPS", "10.35.29.109").split(",")
+    if value.strip()
+]
 LOOP_INTERVAL_SECONDS = int(os.getenv("AUTOSCALER_LOOP_INTERVAL_SECONDS", "60"))
 
 
@@ -52,6 +57,25 @@ class AutoscalerStatus(BaseModel):
     current_cpu_req: float
     current_cpu_usage: float
     running_pods: int
+    manual_action_running: bool
+    latest_manual_action: dict[str, Any] | None
+
+
+class ManualScaleResult(BaseModel):
+    direction: str
+    mode: str
+    target: str | None
+    started_at: str
+    finished_at: str
+    success: bool
+    message: str
+
+
+class ManualScaleError(Exception):
+    def __init__(self, status_code: int, detail: str) -> None:
+        self.status_code = status_code
+        self.detail = detail
+        super().__init__(detail)
 
 
 class AutoscalerService:
@@ -62,6 +86,7 @@ class AutoscalerService:
         self.active_model = os.getenv("AUTOSCALER_MODEL", "pattern2")
         self.history_buffer: list[dict[str, float | str]] = []
         self._lock = threading.Lock()
+        self._manual_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._engine: Any | None = None
@@ -92,6 +117,8 @@ class AutoscalerService:
             current_cpu_req=0.0,
             current_cpu_usage=0.0,
             running_pods=0,
+            manual_action_running=False,
+            latest_manual_action=None,
         )
 
     def start(self) -> None:
@@ -146,6 +173,76 @@ class AutoscalerService:
             mode=mode,
             latest_reason=f"Autoscaler mode changed to {mode.upper()}.",
         )
+
+    def manual_scale(self, direction: str) -> ManualScaleResult:
+        if direction not in {"scale_out", "scale_in"}:
+            raise ManualScaleError(400, "direction must be scale_out or scale_in")
+        if not self._manual_lock.acquire(blocking=False):
+            raise ManualScaleError(409, "A manual scale action is already running")
+
+        started_at = utc_now()
+        self._update_status(
+            manual_action_running=True,
+            latest_reason=f"Manual {direction.replace('_', ' ')} started.",
+        )
+        try:
+            mode = get_autoscaler_mode()
+            if mode == "ai":
+                result = self._manual_scale_ai(direction, started_at)
+            elif mode == "ca":
+                result = self._manual_scale_ca(direction, started_at)
+            else:
+                raise ManualScaleError(400, "autoscaler mode must be ai or ca")
+
+            self._update_status(
+                manual_action_running=False,
+                latest_manual_action=result.model_dump(),
+                latest_action=manual_action_name(direction),
+                latest_decision="scale_up" if direction == "scale_out" else "scale_down",
+                latest_reason=result.message,
+                latest_error=None if result.success else result.message,
+                latest_action_at=result.finished_at if result.success else None,
+            )
+            return result
+        except ManualScaleError as exc:
+            finished_at = utc_now()
+            result = ManualScaleResult(
+                direction=direction,
+                mode=get_autoscaler_mode(),
+                target=None,
+                started_at=started_at,
+                finished_at=finished_at,
+                success=False,
+                message=exc.detail,
+            )
+            self._update_status(
+                manual_action_running=False,
+                latest_manual_action=result.model_dump(),
+                latest_reason=exc.detail,
+                latest_error=exc.detail,
+            )
+            raise
+        except Exception as exc:
+            finished_at = utc_now()
+            message = f"Manual {direction.replace('_', ' ')} failed unexpectedly: {exc}"
+            result = ManualScaleResult(
+                direction=direction,
+                mode=get_autoscaler_mode(),
+                target=None,
+                started_at=started_at,
+                finished_at=finished_at,
+                success=False,
+                message=message,
+            )
+            self._update_status(
+                manual_action_running=False,
+                latest_manual_action=result.model_dump(),
+                latest_reason=message,
+                latest_error=message,
+            )
+            raise
+        finally:
+            self._manual_lock.release()
 
     def _run_loop(self) -> None:
         self._seed_history()
@@ -253,13 +350,84 @@ class AutoscalerService:
             return None
         if not self.autoscale_enabled or not self.actuator_enabled or not self._node_manager:
             return None
-        if action == "SCALE_OUT" and current_workers < len(AVAILABLE_WORKERS):
-            if self._node_manager.scale_up(AVAILABLE_WORKERS[current_workers]):
+        direction = "scale_out" if action == "SCALE_OUT" else "scale_in"
+        target = self._select_worker_target(direction, current_workers)
+        if not target:
+            return None
+        if action == "SCALE_OUT":
+            if self._node_manager.scale_up(target):
                 return utc_now()
-        if action == "SCALE_IN" and current_workers > 0:
+        if action == "SCALE_IN":
+            if self._node_manager.scale_down(target):
+                return utc_now()
+        return None
+
+    def _manual_scale_ai(self, direction: str, started_at: str) -> ManualScaleResult:
+        if not self.autoscale_enabled:
+            raise ManualScaleError(400, "AI autoscaler is disabled by AUTOSCALER_ENABLED=false")
+        if not self.actuator_enabled:
+            raise ManualScaleError(400, "AI actuator is disabled by AUTOSCALER_ACTUATOR_ENABLED=false")
+        if not self._node_manager:
+            self._node_manager = self._load_node_manager()
+        if not self._node_manager:
+            raise ManualScaleError(400, "NodeManager is unavailable")
+
+        current_workers = int(fetch_prometheus_decision_metrics().get("current_workers", 0))
+        target = self._select_worker_target(direction, current_workers)
+        if not target:
+            raise ManualScaleError(400, f"No available target for {direction.replace('_', ' ')}")
+
+        success = (
+            self._node_manager.scale_up(target)
+            if direction == "scale_out"
+            else self._node_manager.scale_down(target)
+        )
+        finished_at = utc_now()
+        message = (
+            f"AI manual {direction.replace('_', ' ')} completed for {target}."
+            if success
+            else f"AI manual {direction.replace('_', ' ')} failed for {target}."
+        )
+        return ManualScaleResult(
+            direction=direction,
+            mode="ai",
+            target=target,
+            started_at=started_at,
+            finished_at=finished_at,
+            success=success,
+            message=message,
+        )
+
+    def _manual_scale_ca(self, direction: str, started_at: str) -> ManualScaleResult:
+        from .ca_runner import ca_runner
+
+        current_workers = int(fetch_prometheus_decision_metrics().get("current_workers", 0))
+        scale_out_target = self._select_worker_target("scale_out", current_workers) if direction == "scale_out" else None
+        if direction == "scale_out" and not scale_out_target:
+            raise ManualScaleError(400, "No standby worker is available for CA manual scale out")
+        try:
+            ca_result = ca_runner.manual_scale(
+                direction=direction,
+                started_at=started_at,
+                scale_out_target=scale_out_target,
+            )
+            return ManualScaleResult(**ca_result.model_dump())
+        except RuntimeError as exc:
+            raise ManualScaleError(400, str(exc)) from exc
+
+    def _select_worker_target(self, direction: str, current_workers: int) -> str | None:
+        if direction == "scale_out":
+            if current_workers < len(AVAILABLE_WORKERS):
+                return AVAILABLE_WORKERS[current_workers]
+            return None
+        if direction == "scale_in":
+            if current_workers <= 0:
+                return None
             target_index = current_workers - 1
-            if target_index < len(AVAILABLE_WORKERS) and self._node_manager.scale_down(AVAILABLE_WORKERS[target_index]):
-                return utc_now()
+            if target_index < len(AVAILABLE_WORKERS):
+                target = AVAILABLE_WORKERS[target_index]
+                if target not in PROTECTED_WORKER_IPS:
+                    return target
         return None
 
     def _load_node_manager(self) -> Any | None:
@@ -312,6 +480,10 @@ class AutoscalerService:
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def manual_action_name(direction: str) -> str:
+    return "MANUAL_SCALE_OUT" if direction == "scale_out" else "MANUAL_SCALE_IN"
 
 
 autoscaler_service = AutoscalerService()

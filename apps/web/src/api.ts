@@ -50,6 +50,7 @@ export type ActiveModelResponse = {
 };
 
 export type AutoscalerMode = "ai" | "ca";
+export type ManualScaleDirection = "scale_out" | "scale_in";
 
 export type AutoscalerModeResponse = {
   mode: AutoscalerMode;
@@ -58,6 +59,16 @@ export type AutoscalerModeResponse = {
   ca_runner_enabled: boolean;
   ca_runner_pid: number | null;
   ca_runner_error: string | null;
+};
+
+export type ManualScaleResponse = {
+  direction: ManualScaleDirection;
+  mode: AutoscalerMode;
+  target: string | null;
+  started_at: string;
+  finished_at: string;
+  success: boolean;
+  message: string;
 };
 
 export type DashboardOverview = {
@@ -119,6 +130,8 @@ export type DashboardOverview = {
     current_cpu_req: number;
     current_cpu_usage: number;
     running_pods: number;
+    manual_action_running: boolean;
+    latest_manual_action: ManualScaleResponse | null;
   } | null;
 };
 
@@ -197,5 +210,15 @@ export function setAutoscalerMode(token: string, mode: AutoscalerMode): Promise<
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({ mode }),
+  });
+}
+
+export function manualScale(token: string, direction: ManualScaleDirection): Promise<ManualScaleResponse> {
+  return request<ManualScaleResponse>("/api/autoscaler/manual-scale", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ direction }),
   });
 }

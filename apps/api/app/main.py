@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
 
 from .auth import create_access_token, decode_access_token, verify_password
-from .autoscaler import AutoscalerStatus, autoscaler_service
+from .autoscaler import AutoscalerStatus, ManualScaleError, ManualScaleResult, autoscaler_service
 from .ca_runner import ca_runner
 from .dashboard import DashboardOverview, MODEL_KEYS, MODEL_LABELS, ModelRegistry, build_dashboard_overview
 from .db import get_active_model, get_autoscaler_mode, get_connection, init_db, set_active_model, set_autoscaler_mode
@@ -64,6 +64,10 @@ class ActiveModelResponse(BaseModel):
 
 class AutoscalerModeRequest(BaseModel):
     mode: str
+
+
+class ManualScaleRequest(BaseModel):
+    direction: str
 
 
 class AutoscalerModeResponse(BaseModel):
@@ -216,6 +220,17 @@ def update_autoscaler_mode_endpoint(
 @app.get("/api/autoscaler/status", response_model=AutoscalerStatus)
 def autoscaler_status(current_user: Annotated[dict, Depends(get_current_user)]) -> AutoscalerStatus:
     return autoscaler_service.status()
+
+
+@app.post("/api/autoscaler/manual-scale", response_model=ManualScaleResult)
+def manual_scale(
+    payload: ManualScaleRequest,
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> ManualScaleResult:
+    try:
+        return autoscaler_service.manual_scale(payload.direction)
+    except ManualScaleError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 def build_active_model_response() -> ActiveModelResponse:

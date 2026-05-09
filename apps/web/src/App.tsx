@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { AutoscalerMode, DashboardOverview, Decision, getDashboardOverview, getMe, login, setActiveModel, setAutoscalerMode, User } from "./api";
+import { AutoscalerMode, DashboardOverview, Decision, getDashboardOverview, getMe, login, manualScale, ManualScaleDirection, ManualScaleResponse, setActiveModel, setAutoscalerMode, User } from "./api";
 
 const TOKEN_KEY = "predictive-autoscaler-token";
 const DASHBOARD_WINDOW = "120m";
@@ -244,6 +244,9 @@ function OverviewDashboard({ token }: { token: string }) {
   const [switchingModel, setSwitchingModel] = useState("");
   const [modeError, setModeError] = useState("");
   const [switchingMode, setSwitchingMode] = useState("");
+  const [manualError, setManualError] = useState("");
+  const [manualResult, setManualResult] = useState<ManualScaleResponse | null>(null);
+  const [manualDirection, setManualDirection] = useState<ManualScaleDirection | "">("");
 
   const refreshDashboard = useCallback(
     async ({ silent = false, force = false }: { silent?: boolean; force?: boolean } = {}) => {
@@ -324,6 +327,29 @@ function OverviewDashboard({ token }: { token: string }) {
     }
   }
 
+  async function handleManualScale(direction: ManualScaleDirection) {
+    if (!dashboard || manualDirection) return;
+    const modeLabel = isCaMode ? "CA scripts" : "AI NodeManager";
+    const actionLabel = direction === "scale_out" ? "scale out" : "scale in";
+    const confirmed = window.confirm(
+      `Force ${actionLabel} using ${modeLabel}?\n\nThis will run a real cluster scaling command.`,
+    );
+    if (!confirmed) return;
+
+    setManualError("");
+    setManualResult(null);
+    setManualDirection(direction);
+    try {
+      const result = await manualScale(token, direction);
+      setManualResult(result);
+      await refreshDashboard({ silent: true, force: true });
+    } catch (err) {
+      setManualError(err instanceof Error ? err.message : "Unable to run manual scale action");
+    } finally {
+      setManualDirection("");
+    }
+  }
+
   if (isLoading) {
     return (
       <section className="dashboard-state">
@@ -364,6 +390,9 @@ function OverviewDashboard({ token }: { token: string }) {
   const autoscaler = dashboard.autoscaler;
   const mode = autoscaler?.mode ?? "ai";
   const isCaMode = mode === "ca";
+  const manualDisabledReason = manualScaleDisabledReason(autoscaler);
+  const isManualBusy = Boolean(manualDirection) || Boolean(autoscaler?.manual_action_running);
+  const manualDisabled = Boolean(manualDisabledReason) || isManualBusy || Boolean(switchingMode);
 
   return (
     <div className="overview-dashboard">
@@ -418,6 +447,47 @@ function OverviewDashboard({ token }: { token: string }) {
         <MetricCard label="Autoscaler" value={autoscaler?.state ?? "unknown"} helper={isCaMode ? "CA selected" : "AI selected"} tone={autoscaler?.state === "error" ? "warn" : "neutral"} />
         <MetricCard label="Actuator" value={formatActuatorState(autoscaler)} helper={formatRunnerState(autoscaler)} tone={isCaMode || autoscaler?.ai_actuator_state === "active" ? "ok" : "neutral"} />
         <MetricCard label="History buffer" value={`${autoscaler?.history_length ?? 0}/${autoscaler?.required_history ?? 30}`} helper="points for AI input" />
+      </section>
+
+      <section className="dashboard-panel manual-panel">
+        <div className="panel-heading compact">
+          <div>
+            <span>Manual scaling</span>
+            <h2>{isCaMode ? "CA manual scale" : "AI manual scale"}</h2>
+          </div>
+          <span className="unit-pill">{isCaMode ? "Uses CA scripts" : "Uses NodeManager"}</span>
+        </div>
+        <div className="manual-actions">
+          <button
+            className="scale-out"
+            disabled={manualDisabled}
+            onClick={() => handleManualScale("scale_out")}
+            type="button"
+          >
+            {manualDirection === "scale_out" ? "Scaling out..." : "Force scale out"}
+          </button>
+          <button
+            className="scale-in"
+            disabled={manualDisabled}
+            onClick={() => handleManualScale("scale_in")}
+            type="button"
+          >
+            {manualDirection === "scale_in" ? "Scaling in..." : "Force scale in"}
+          </button>
+        </div>
+        <p className="mode-note">
+          {manualDisabledReason
+            ? manualDisabledReason
+            : "Manual controls obey the selected autoscaler mode and require confirmation before running real cluster commands."}
+        </p>
+        {manualError ? <p className="model-error">{manualError}</p> : null}
+        {manualResult ? (
+          <div className={`manual-result ${manualResult.success ? "ok" : "warn"}`}>
+            <strong>{manualResult.success ? "Manual action completed" : "Manual action failed"}</strong>
+            <span>{manualResult.message}</span>
+            <small>{manualResult.target ? `Target: ${manualResult.target}` : "No target selected"}</small>
+          </div>
+        ) : null}
       </section>
 
       <section className="dashboard-panel chart-panel">
@@ -673,6 +743,28 @@ function formatRunnerState(autoscaler: DashboardOverview["autoscaler"]) {
     return `pid ${autoscaler.ca_runner_pid}`;
   }
   return autoscaler.ca_runner_error ?? autoscaler.ca_runner_state;
+}
+
+function manualScaleDisabledReason(autoscaler: DashboardOverview["autoscaler"]) {
+  if (!autoscaler) {
+    return "Autoscaler status is unavailable.";
+  }
+  if (autoscaler.mode === "ai") {
+    if (!autoscaler.autoscale_enabled) {
+      return "AI autoscaler is disabled.";
+    }
+    if (!autoscaler.actuator_enabled) {
+      return "AI actuator is disabled by AUTOSCALER_ACTUATOR_ENABLED=false.";
+    }
+    if (!autoscaler.actuator_available) {
+      return "NodeManager is unavailable.";
+    }
+    return "";
+  }
+  if (!autoscaler.ca_runner_enabled) {
+    return "CA runner is disabled by CA_RUNNER_ENABLED=false.";
+  }
+  return "";
 }
 
 function formatCores(value: number) {
