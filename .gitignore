@@ -10,3 +10,6 @@ apps/**/__pycache__/
 
 .DS_Store
 *.log
+.env
+.env.local
+*.env.local

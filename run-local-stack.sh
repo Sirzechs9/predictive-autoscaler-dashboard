@@ -8,6 +8,13 @@ API_PORT="${API_PORT:-8000}"
 WEB_HOST="${WEB_HOST:-0.0.0.0}"
 WEB_PORT="${WEB_PORT:-5173}"
 
+if [[ -f "${ROOT_DIR}/.env.local" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "${ROOT_DIR}/.env.local"
+  set +a
+fi
+
 export PROMETHEUS_URL="${PROMETHEUS_URL:-http://10.35.29.108:30002}"
 export REMOTE_CONTROL_PLANE_ENABLED="${REMOTE_CONTROL_PLANE_ENABLED:-true}"
 export CONTROL_PLANE_HOST="${CONTROL_PLANE_HOST:-10.35.29.108}"
@@ -20,6 +27,12 @@ export CA_STANDBY_WORKERS="${CA_STANDBY_WORKERS:-10.35.29.110}"
 export AUTOSCALER_ACTUATOR_ENABLED="${AUTOSCALER_ACTUATOR_ENABLED:-true}"
 export CA_RUNNER_ENABLED="${CA_RUNNER_ENABLED:-true}"
 export VITE_API_BASE_URL="${VITE_API_BASE_URL:-http://127.0.0.1:${API_PORT}}"
+export SMTP_HOST="${SMTP_HOST:-}"
+export SMTP_PORT="${SMTP_PORT:-587}"
+export SMTP_USE_TLS="${SMTP_USE_TLS:-true}"
+export SMTP_FROM="${SMTP_FROM:-}"
+export SMTP_USERNAME="${SMTP_USERNAME:-}"
+export SMTP_PASSWORD="${SMTP_PASSWORD:-}"
 
 if [[ -z "${CONTROL_PLANE_SSH_OPTIONS:-}" ]]; then
   if [[ -f "${HOME}/.ssh/predictive_autoscaler" ]]; then
@@ -79,6 +92,11 @@ echo "[*] Worker SSH: ${WORKER_SSH_USER}"
 echo "[*] Scale target: ${SCALE_TARGET_WORKER_IP}"
 echo "[*] AI actuator enabled: ${AUTOSCALER_ACTUATOR_ENABLED}"
 echo "[*] CA runner enabled:   ${CA_RUNNER_ENABLED}"
+if [[ -n "${SMTP_HOST}" && -n "${SMTP_FROM}" ]]; then
+  echo "[*] SMTP alerts: enabled (${SMTP_FROM} via ${SMTP_HOST}:${SMTP_PORT})"
+else
+  echo "[*] SMTP alerts: not configured"
+fi
 echo "==============================================="
 
 echo "[*] Starting API..."
