@@ -60,6 +60,43 @@ def init_db() -> None:
             )
             """
         )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS alert_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                condition TEXT NOT NULL,
+                threshold REAL,
+                duration_minutes INTEGER NOT NULL,
+                cooldown_minutes INTEGER NOT NULL,
+                recipient_email TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                firing_since TEXT,
+                last_fired_at TEXT,
+                last_status TEXT NOT NULL DEFAULT 'inactive',
+                last_message TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS alert_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rule_id INTEGER,
+                rule_name TEXT NOT NULL,
+                condition TEXT NOT NULL,
+                status TEXT NOT NULL,
+                value REAL,
+                threshold REAL,
+                recipient_email TEXT NOT NULL,
+                message TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(rule_id) REFERENCES alert_rules(id) ON DELETE SET NULL
+            )
+            """
+        )
         seed_active_model(connection)
         seed_autoscaler_mode(connection)
         seed_admin(connection)
@@ -188,6 +225,211 @@ def list_scale_events(limit: int = 50) -> list[dict[str, Any]]:
         }
         for row in rows
     ]
+
+
+def create_alert_rule(
+    *,
+    name: str,
+    condition: str,
+    threshold: float | None,
+    duration_minutes: int,
+    cooldown_minutes: int,
+    recipient_email: str,
+    enabled: bool,
+) -> dict[str, Any]:
+    with get_connection() as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO alert_rules (
+                name, condition, threshold, duration_minutes, cooldown_minutes,
+                recipient_email, enabled
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                name,
+                condition,
+                threshold,
+                duration_minutes,
+                cooldown_minutes,
+                recipient_email,
+                1 if enabled else 0,
+            ),
+        )
+        rule_id = cursor.lastrowid
+    return get_alert_rule(rule_id)
+
+
+def update_alert_rule(rule_id: int, **updates: Any) -> dict[str, Any] | None:
+    if not updates:
+        return get_alert_rule(rule_id)
+    allowed = {
+        "name",
+        "condition",
+        "threshold",
+        "duration_minutes",
+        "cooldown_minutes",
+        "recipient_email",
+        "enabled",
+        "firing_since",
+        "last_fired_at",
+        "last_status",
+        "last_message",
+    }
+    assignments = []
+    values: list[Any] = []
+    for key, value in updates.items():
+        if key not in allowed:
+            continue
+        assignments.append(f"{key} = ?")
+        if key == "enabled" and isinstance(value, bool):
+            values.append(1 if value else 0)
+        else:
+            values.append(value)
+    if not assignments:
+        return get_alert_rule(rule_id)
+    assignments.append("updated_at = CURRENT_TIMESTAMP")
+    values.append(rule_id)
+    with get_connection() as connection:
+        connection.execute(
+            f"UPDATE alert_rules SET {', '.join(assignments)} WHERE id = ?",
+            values,
+        )
+    return get_alert_rule(rule_id)
+
+
+def delete_alert_rule(rule_id: int) -> bool:
+    with get_connection() as connection:
+        cursor = connection.execute("DELETE FROM alert_rules WHERE id = ?", (rule_id,))
+    return cursor.rowcount > 0
+
+
+def get_alert_rule(rule_id: int) -> dict[str, Any] | None:
+    with get_connection() as connection:
+        row = connection.execute(
+            """
+            SELECT id, name, condition, threshold, duration_minutes, cooldown_minutes,
+                recipient_email, enabled, firing_since, last_fired_at, last_status,
+                last_message, created_at, updated_at
+            FROM alert_rules
+            WHERE id = ?
+            """,
+            (rule_id,),
+        ).fetchone()
+    return serialize_alert_rule(row) if row else None
+
+
+def list_alert_rules() -> list[dict[str, Any]]:
+    with get_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT id, name, condition, threshold, duration_minutes, cooldown_minutes,
+                recipient_email, enabled, firing_since, last_fired_at, last_status,
+                last_message, created_at, updated_at
+            FROM alert_rules
+            ORDER BY id DESC
+            """
+        ).fetchall()
+    return [serialize_alert_rule(row) for row in rows]
+
+
+def record_alert_event(
+    *,
+    rule_id: int | None,
+    rule_name: str,
+    condition: str,
+    status: str,
+    value: float | None,
+    threshold: float | None,
+    recipient_email: str,
+    message: str,
+) -> dict[str, Any]:
+    with get_connection() as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO alert_events (
+                rule_id, rule_name, condition, status, value, threshold,
+                recipient_email, message
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rule_id,
+                rule_name,
+                condition,
+                status,
+                value,
+                threshold,
+                recipient_email,
+                message,
+            ),
+        )
+        event_id = cursor.lastrowid
+    return get_alert_event(event_id)
+
+
+def get_alert_event(event_id: int) -> dict[str, Any]:
+    with get_connection() as connection:
+        row = connection.execute(
+            """
+            SELECT id, rule_id, rule_name, condition, status, value, threshold,
+                recipient_email, message, created_at
+            FROM alert_events
+            WHERE id = ?
+            """,
+            (event_id,),
+        ).fetchone()
+    return serialize_alert_event(row)
+
+
+def list_alert_events(limit: int = 100) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(limit, 300))
+    with get_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT id, rule_id, rule_name, condition, status, value, threshold,
+                recipient_email, message, created_at
+            FROM alert_events
+            ORDER BY datetime(created_at) DESC, id DESC
+            LIMIT ?
+            """,
+            (safe_limit,),
+        ).fetchall()
+    return [serialize_alert_event(row) for row in rows]
+
+
+def serialize_alert_rule(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "condition": row["condition"],
+        "threshold": row["threshold"],
+        "duration_minutes": row["duration_minutes"],
+        "cooldown_minutes": row["cooldown_minutes"],
+        "recipient_email": row["recipient_email"],
+        "enabled": bool(row["enabled"]),
+        "firing_since": row["firing_since"],
+        "last_fired_at": row["last_fired_at"],
+        "last_status": row["last_status"],
+        "last_message": row["last_message"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def serialize_alert_event(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "rule_id": row["rule_id"],
+        "rule_name": row["rule_name"],
+        "condition": row["condition"],
+        "status": row["status"],
+        "value": row["value"],
+        "threshold": row["threshold"],
+        "recipient_email": row["recipient_email"],
+        "message": row["message"],
+        "created_at": row["created_at"],
+    }
 
 
 def seed_admin(connection: sqlite3.Connection) -> None:

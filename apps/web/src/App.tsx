@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { AutoscalerMode, DashboardOverview, Decision, getDashboardOverview, getMe, getMonitoringOverview, login, manualScale, ManualScaleDirection, ManualScaleResponse, MonitoringOverview, MonitoringPanel, MonitoringQueryResponse, MonitoringSeries, runMonitoringQuery, setActiveModel, setAutoscalerMode, User } from "./api";
+import { AlertCondition, AlertRule, AlertRulePayload, AlertsOverview, AutoscalerMode, createAlertRule, DashboardOverview, Decision, deleteAlertRule, getAlertsOverview, getDashboardOverview, getMe, getMonitoringOverview, login, manualScale, ManualScaleDirection, ManualScaleResponse, MonitoringOverview, MonitoringPanel, MonitoringQueryResponse, MonitoringSeries, runMonitoringQuery, setActiveModel, setAutoscalerMode, testAlertEmail, updateAlertRule, User } from "./api";
 
 const TOKEN_KEY = "predictive-autoscaler-token";
 const DASHBOARD_WINDOW = "120m";
@@ -17,6 +17,13 @@ const DASHBOARD_REFRESH_MS = 30_000;
 const MONITORING_REFRESH_MS = 30_000;
 const SCALE_TARGET_WORKER_IP = "10.35.29.110";
 const MONITORING_RANGES = ["30m", "1h", "2h", "6h", "24h"];
+const ALERT_CONDITIONS: Array<{ key: AlertCondition; label: string; needsThreshold: boolean; unit: string }> = [
+  { key: "pending_pods_gt", label: "Pending pods greater than", needsThreshold: true, unit: "pods" },
+  { key: "cpu_request_utilization_gt", label: "CPU request utilization greater than", needsThreshold: true, unit: "%" },
+  { key: "memory_request_utilization_gt", label: "Memory request utilization greater than", needsThreshold: true, unit: "%" },
+  { key: "cpu_usage_gt", label: "CPU usage greater than", needsThreshold: true, unit: "%" },
+  { key: "ai_recommendation_scale_up", label: "AI recommends scale up", needsThreshold: false, unit: "state" },
+];
 const PATTERN_COLORS = {
   pattern1_prediction: "#7c4dff",
   pattern2_prediction: "#f0b429",
@@ -253,7 +260,7 @@ function DashboardShell({ token, user, onSignOut }: { token: string; user: User;
 
         {activeView === "overview" ? <OverviewDashboard token={token} /> : null}
         {activeView === "monitoring" ? <MonitoringDashboard token={token} /> : null}
-        {activeView === "alerts" ? <AlertsPlaceholder /> : null}
+        {activeView === "alerts" ? <AlertsDashboard token={token} /> : null}
       </section>
     </main>
   );
@@ -505,7 +512,7 @@ function OverviewDashboard({ token }: { token: string }) {
         <MetricCard label="Pending pods" value={formatCount(latest.pending_pods)} helper="current scheduling pressure" tone={latest.pending_pods > 0 ? "warn" : "ok"} />
         <MetricCard label="Active model" value={activeModel?.name ?? latest.active_model} helper={activeModel?.status ?? "configured"} />
         <MetricCard label="Recommendation" value={decisionLabel(latest.latest_decision)} helper="guardrail approved" tone={decisionTone(latest.latest_decision)} />
-        <MetricCard label="Autoscaler" value={autoscaler?.state ?? "unknown"} helper={isCaMode ? "CA selected" : "AI selected"} tone={autoscaler?.state === "error" ? "warn" : "neutral"} />
+        <MetricCard label="Autoscaler" value={formatStatusLabel(autoscaler?.state ?? "unknown")} helper={isCaMode ? "CA selected" : "AI selected"} tone={autoscaler?.state === "error" ? "warn" : "neutral"} />
         <MetricCard label="Actuator" value={formatActuatorState(autoscaler)} helper={formatRunnerState(autoscaler)} tone={isCaMode || autoscaler?.ai_actuator_state === "active" ? "ok" : "neutral"} />
         <MetricCard label="History buffer" value={`${autoscaler?.history_length ?? 0}/${autoscaler?.required_history ?? 30}`} helper="points for AI input" />
       </section>
@@ -944,11 +951,312 @@ function ScaleEventsTable({ events }: { events: MonitoringOverview["recent_scale
   );
 }
 
-function AlertsPlaceholder() {
+function AlertsDashboard({ token }: { token: string }) {
+  const [overview, setOverview] = useState<AlertsOverview | null>(null);
+  const [error, setError] = useState("");
+  const [isLoading, setIsLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [editingRule, setEditingRule] = useState<AlertRule | null>(null);
+  const [form, setForm] = useState<AlertRulePayload>(defaultAlertForm());
+  const [testEmail, setTestEmail] = useState("");
+  const [testResult, setTestResult] = useState("");
+  const [testError, setTestError] = useState("");
+
+  const loadAlerts = useCallback(async () => {
+    setError("");
+    try {
+      const data = await getAlertsOverview(token);
+      setOverview(data);
+      if (!testEmail && data.rules[0]?.recipient_email) setTestEmail(data.rules[0].recipient_email);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load alerts");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [testEmail, token]);
+
+  useEffect(() => {
+    void loadAlerts();
+    const intervalId = window.setInterval(() => void loadAlerts(), 30_000);
+    return () => window.clearInterval(intervalId);
+  }, [loadAlerts]);
+
+  const selectedCondition = ALERT_CONDITIONS.find((item) => item.key === form.condition) ?? ALERT_CONDITIONS[0];
+
+  function startEdit(rule: AlertRule) {
+    setEditingRule(rule);
+    setForm({
+      name: rule.name,
+      condition: rule.condition,
+      threshold: rule.threshold,
+      duration_minutes: rule.duration_minutes,
+      cooldown_minutes: rule.cooldown_minutes,
+      recipient_email: rule.recipient_email,
+      enabled: rule.enabled,
+    });
+  }
+
+  function resetForm() {
+    setEditingRule(null);
+    setForm(defaultAlertForm());
+  }
+
+  async function handleSaveRule(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    const payload = {
+      ...form,
+      threshold: selectedCondition.needsThreshold ? Number(form.threshold ?? 0) : null,
+    };
+    try {
+      if (editingRule) {
+        await updateAlertRule(token, editingRule.id, payload);
+      } else {
+        await createAlertRule(token, payload);
+      }
+      resetForm();
+      await loadAlerts();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to save alert rule");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleToggleRule(rule: AlertRule) {
+    await updateAlertRule(token, rule.id, {
+      name: rule.name,
+      condition: rule.condition,
+      threshold: rule.threshold,
+      duration_minutes: rule.duration_minutes,
+      cooldown_minutes: rule.cooldown_minutes,
+      recipient_email: rule.recipient_email,
+      enabled: !rule.enabled,
+    });
+    await loadAlerts();
+  }
+
+  async function handleDeleteRule(rule: AlertRule) {
+    await deleteAlertRule(token, rule.id);
+    await loadAlerts();
+  }
+
+  async function handleTestEmail(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setTestError("");
+    setTestResult("");
+    try {
+      const result = await testAlertEmail(token, testEmail);
+      setTestResult(result.message);
+    } catch (err) {
+      setTestError(err instanceof Error ? err.message : "Unable to send test email");
+    }
+  }
+
+  if (isLoading) {
+    return (
+      <section className="dashboard-state">
+        <div className="loading-mark" />
+        <p>Loading alert rules</p>
+      </section>
+    );
+  }
+
   return (
-    <section className="dashboard-state">
-      <h2>Alerts page is ready for the next phase</h2>
-      <p>Discord, Telegram, and email routing can plug into this view after the monitoring page is stable.</p>
+    <div className="alerts-dashboard">
+      {error ? <div className="refresh-banner">{error}</div> : null}
+      <section className="metric-grid">
+        <MetricCard label="Enabled rules" value={`${overview?.enabled_rules ?? 0}`} helper="active alert policies" />
+        <MetricCard label="Firing alerts" value={`${overview?.firing_alerts ?? 0}`} helper="currently firing" tone={(overview?.firing_alerts ?? 0) > 0 ? "warn" : "ok"} />
+        <MetricCard label="SMTP" value={overview?.smtp_configured ? "Configured" : "Missing"} helper="email delivery" tone={overview?.smtp_configured ? "ok" : "warn"} />
+        <MetricCard label="Last sent" value={overview?.last_sent_at ? formatTime(overview.last_sent_at) : "None"} helper="latest email event" />
+      </section>
+
+      <section className="dashboard-panel alert-form-panel">
+        <div className="panel-heading compact">
+          <div>
+            <span>Alert rule</span>
+            <h2>{editingRule ? "Edit rule" : "Create rule"}</h2>
+          </div>
+          {editingRule ? <button className="refresh-button" onClick={resetForm} type="button">New rule</button> : null}
+        </div>
+        <form className="alert-form" onSubmit={handleSaveRule}>
+          <label>
+            Rule name
+            <input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required />
+          </label>
+          <label>
+            Condition
+            <select
+              value={form.condition}
+              onChange={(event) => {
+                const condition = event.target.value as AlertCondition;
+                const meta = ALERT_CONDITIONS.find((item) => item.key === condition);
+                setForm({ ...form, condition, threshold: meta?.needsThreshold ? form.threshold ?? 1 : null });
+              }}
+            >
+              {ALERT_CONDITIONS.map((condition) => (
+                <option key={condition.key} value={condition.key}>{condition.label}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Threshold {selectedCondition.needsThreshold ? `(${selectedCondition.unit})` : ""}
+            <input
+              disabled={!selectedCondition.needsThreshold}
+              min="0"
+              onChange={(event) => setForm({ ...form, threshold: Number(event.target.value) })}
+              step="0.1"
+              type="number"
+              value={form.threshold ?? ""}
+            />
+          </label>
+          <label>
+            Duration (minutes)
+            <input min="0" onChange={(event) => setForm({ ...form, duration_minutes: Number(event.target.value) })} type="number" value={form.duration_minutes} />
+          </label>
+          <label>
+            Cooldown (minutes)
+            <input min="1" onChange={(event) => setForm({ ...form, cooldown_minutes: Number(event.target.value) })} type="number" value={form.cooldown_minutes} />
+          </label>
+          <label>
+            Recipient email
+            <input type="email" value={form.recipient_email} onChange={(event) => setForm({ ...form, recipient_email: event.target.value })} required />
+          </label>
+          <label className="checkbox-label">
+            <input checked={form.enabled} onChange={(event) => setForm({ ...form, enabled: event.target.checked })} type="checkbox" />
+            Enabled
+          </label>
+          <button disabled={saving} type="submit">{saving ? "Saving..." : editingRule ? "Save rule" : "Create rule"}</button>
+        </form>
+      </section>
+
+      <section className="dashboard-panel promql-panel">
+        <div className="panel-heading compact">
+          <div>
+            <span>Email route</span>
+            <h2>Test SMTP delivery</h2>
+          </div>
+        </div>
+        <form className="promql-form" onSubmit={handleTestEmail}>
+          <input type="email" value={testEmail} onChange={(event) => setTestEmail(event.target.value)} placeholder="admin@example.com" required />
+          <button type="submit">Send test</button>
+        </form>
+        {testResult ? <p className="manual-result ok">{testResult}</p> : null}
+        {testError ? <p className="model-error">{testError}</p> : null}
+      </section>
+
+      <AlertRulesTable rules={overview?.rules ?? []} onDelete={handleDeleteRule} onEdit={startEdit} onToggle={handleToggleRule} />
+      <AlertEventsTable events={overview?.events ?? []} />
+    </div>
+  );
+}
+
+function AlertRulesTable({
+  rules,
+  onDelete,
+  onEdit,
+  onToggle,
+}: {
+  rules: AlertRule[];
+  onDelete: (rule: AlertRule) => void;
+  onEdit: (rule: AlertRule) => void;
+  onToggle: (rule: AlertRule) => void;
+}) {
+  return (
+    <section className="dashboard-panel scale-events-panel">
+      <div className="panel-heading compact">
+        <div>
+          <span>Rules</span>
+          <h2>Alert policies</h2>
+        </div>
+      </div>
+      {rules.length ? (
+        <div className="events-table-wrap">
+          <table className="events-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Condition</th>
+                <th>Threshold</th>
+                <th>Duration</th>
+                <th>Cooldown</th>
+                <th>Recipient</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rules.map((rule) => (
+                <tr key={rule.id}>
+                  <td>{rule.name}</td>
+                  <td>{alertConditionLabel(rule.condition)}</td>
+                  <td>{rule.threshold ?? "-"}</td>
+                  <td>{rule.duration_minutes}m</td>
+                  <td>{rule.cooldown_minutes}m</td>
+                  <td>{rule.recipient_email}</td>
+                  <td><span className={`status-pill ${rule.last_status === "firing" ? "warn" : "ok"}`}>{formatStatusLabel(rule.enabled ? rule.last_status : "disabled")}</span></td>
+                  <td>
+                    <div className="table-actions">
+                      <button onClick={() => onEdit(rule)} type="button">Edit</button>
+                      <button onClick={() => onToggle(rule)} type="button">{rule.enabled ? "Disable" : "Enable"}</button>
+                      <button onClick={() => onDelete(rule)} type="button">Delete</button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="empty-note">No alert rules yet.</p>
+      )}
+    </section>
+  );
+}
+
+function AlertEventsTable({ events }: { events: AlertsOverview["events"] }) {
+  return (
+    <section className="dashboard-panel scale-events-panel">
+      <div className="panel-heading compact">
+        <div>
+          <span>History</span>
+          <h2>Alert events</h2>
+        </div>
+      </div>
+      {events.length ? (
+        <div className="events-table-wrap">
+          <table className="events-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Rule</th>
+                <th>Status</th>
+                <th>Value</th>
+                <th>Threshold</th>
+                <th>Recipient</th>
+                <th>Message</th>
+              </tr>
+            </thead>
+            <tbody>
+              {events.map((event) => (
+                <tr key={event.id}>
+                  <td>{formatDateTime(event.created_at)}</td>
+                  <td>{event.rule_name}</td>
+                  <td><span className={`status-pill ${event.status === "sent" || event.status === "resolved" ? "ok" : "warn"}`}>{formatStatusLabel(event.status)}</span></td>
+                  <td>{event.value === null ? "-" : Number(event.value.toFixed(2))}</td>
+                  <td>{event.threshold ?? "-"}</td>
+                  <td>{event.recipient_email}</td>
+                  <td>{event.message}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="empty-note">No alert events yet.</p>
+      )}
     </section>
   );
 }
@@ -1131,6 +1439,30 @@ function chartRowsFromSeries(series: MonitoringSeries[]) {
 
 function monitoringColor(index: number) {
   return ["#207858", "#2c6fbb", "#f0b429", "#c14343", "#7c4dff", "#63756b"][index % 6];
+}
+
+function defaultAlertForm(): AlertRulePayload {
+  return {
+    name: "Pending pods alert",
+    condition: "pending_pods_gt",
+    threshold: 0,
+    duration_minutes: 1,
+    cooldown_minutes: 15,
+    recipient_email: "",
+    enabled: true,
+  };
+}
+
+function alertConditionLabel(condition: string) {
+  return ALERT_CONDITIONS.find((item) => item.key === condition)?.label ?? condition;
+}
+
+function formatStatusLabel(value: string) {
+  return value
+    .split("_")
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
 }
 
 function decisionLabel(decision: Decision) {

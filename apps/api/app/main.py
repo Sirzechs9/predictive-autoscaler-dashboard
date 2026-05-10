@@ -6,6 +6,21 @@ from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
 
+from .alerts import (
+    AlertRulePayload,
+    AlertRuleResponse,
+    AlertEventResponse,
+    AlertsOverview,
+    TestEmailRequest,
+    TestEmailResponse,
+    alert_evaluator,
+    build_alerts_overview,
+    create_rule,
+    delete_rule,
+    get_events,
+    send_test_email,
+    update_rule,
+)
 from .auth import create_access_token, decode_access_token, verify_password
 from .autoscaler import AutoscalerStatus, ManualScaleError, ManualScaleResult, autoscaler_service
 from .ca_runner import ca_runner
@@ -84,6 +99,7 @@ class AutoscalerModeResponse(BaseModel):
 def on_startup() -> None:
     init_db()
     autoscaler_service.start()
+    alert_evaluator.start()
     mode = get_autoscaler_mode()
     autoscaler_service.set_mode(mode)
     ca_runner.apply_mode(mode)
@@ -91,6 +107,7 @@ def on_startup() -> None:
 
 @app.on_event("shutdown")
 def on_shutdown() -> None:
+    alert_evaluator.stop()
     ca_runner.stop()
     autoscaler_service.stop()
 
@@ -183,6 +200,60 @@ def monitoring_query(
     current_user: Annotated[dict, Depends(get_current_user)],
 ) -> MonitoringQueryResponse:
     return run_promql_query(payload)
+
+
+@app.get("/api/alerts/overview", response_model=AlertsOverview)
+def alerts_overview(
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> AlertsOverview:
+    return build_alerts_overview()
+
+
+@app.get("/api/alerts/rules", response_model=list[AlertRuleResponse])
+def alert_rules(
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> list[AlertRuleResponse]:
+    return build_alerts_overview().rules
+
+
+@app.post("/api/alerts/rules", response_model=AlertRuleResponse)
+def create_alert_rule_endpoint(
+    payload: AlertRulePayload,
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> AlertRuleResponse:
+    return create_rule(payload)
+
+
+@app.put("/api/alerts/rules/{rule_id}", response_model=AlertRuleResponse)
+def update_alert_rule_endpoint(
+    rule_id: int,
+    payload: AlertRulePayload,
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> AlertRuleResponse:
+    return update_rule(rule_id, payload)
+
+
+@app.delete("/api/alerts/rules/{rule_id}")
+def delete_alert_rule_endpoint(
+    rule_id: int,
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> dict[str, bool]:
+    return delete_rule(rule_id)
+
+
+@app.get("/api/alerts/events", response_model=list[AlertEventResponse])
+def alert_events(
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> list[AlertEventResponse]:
+    return get_events()
+
+
+@app.post("/api/alerts/test-email", response_model=TestEmailResponse)
+def alert_test_email(
+    payload: TestEmailRequest,
+    current_user: Annotated[dict, Depends(get_current_user)],
+) -> TestEmailResponse:
+    return send_test_email(payload)
 
 
 @app.get("/api/models/active", response_model=ActiveModelResponse)

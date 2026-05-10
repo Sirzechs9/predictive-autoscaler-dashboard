@@ -180,6 +180,55 @@ export type MonitoringQueryResponse = {
   series: MonitoringSeries[];
 };
 
+export type AlertCondition =
+  | "pending_pods_gt"
+  | "cpu_request_utilization_gt"
+  | "memory_request_utilization_gt"
+  | "cpu_usage_gt"
+  | "ai_recommendation_scale_up";
+
+export type AlertRulePayload = {
+  name: string;
+  condition: AlertCondition;
+  threshold: number | null;
+  duration_minutes: number;
+  cooldown_minutes: number;
+  recipient_email: string;
+  enabled: boolean;
+};
+
+export type AlertRule = AlertRulePayload & {
+  id: number;
+  firing_since: string | null;
+  last_fired_at: string | null;
+  last_status: string;
+  last_message: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AlertEvent = {
+  id: number;
+  rule_id: number | null;
+  rule_name: string;
+  condition: string;
+  status: string;
+  value: number | null;
+  threshold: number | null;
+  recipient_email: string;
+  message: string;
+  created_at: string;
+};
+
+export type AlertsOverview = {
+  rules: AlertRule[];
+  events: AlertEvent[];
+  smtp_configured: boolean;
+  enabled_rules: number;
+  firing_alerts: number;
+  last_sent_at: string | null;
+};
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -289,5 +338,52 @@ export function runMonitoringQuery(
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({ query, window, step }),
+  });
+}
+
+export function getAlertsOverview(token: string): Promise<AlertsOverview> {
+  return request<AlertsOverview>("/api/alerts/overview", {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+}
+
+export function createAlertRule(token: string, payload: AlertRulePayload): Promise<AlertRule> {
+  return request<AlertRule>("/api/alerts/rules", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAlertRule(token: string, id: number, payload: AlertRulePayload): Promise<AlertRule> {
+  return request<AlertRule>(`/api/alerts/rules/${id}`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteAlertRule(token: string, id: number): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(`/api/alerts/rules/${id}`, {
+    method: "DELETE",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+}
+
+export function testAlertEmail(token: string, recipient_email: string): Promise<{ success: boolean; message: string }> {
+  return request<{ success: boolean; message: string }>("/api/alerts/test-email", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ recipient_email }),
   });
 }
