@@ -185,12 +185,14 @@ export type AlertCondition =
   | "cpu_request_utilization_gt"
   | "memory_request_utilization_gt"
   | "cpu_usage_gt"
-  | "ai_recommendation_scale_up";
+  | "ai_recommendation_scale_up"
+  | "custom_promql_gt";
 
 export type AlertRulePayload = {
   name: string;
   condition: AlertCondition;
   threshold: number | null;
+  custom_query: string | null;
   duration_minutes: number;
   cooldown_minutes: number;
   recipient_email: string;

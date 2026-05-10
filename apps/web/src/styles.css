@@ -679,7 +679,8 @@ button {
 
 .promql-form input,
 .alert-form input,
-.alert-form select {
+.alert-form select,
+.alert-form textarea {
   width: 100%;
   border: 1px solid #d8e2da;
   border-radius: 8px;
@@ -708,7 +709,8 @@ button {
 .promql-form textarea:focus,
 .promql-form input:focus,
 .alert-form input:focus,
-.alert-form select:focus {
+.alert-form select:focus,
+.alert-form textarea:focus {
   border-color: #207858;
   box-shadow: 0 0 0 4px rgba(32, 120, 88, 0.12);
 }
@@ -759,6 +761,18 @@ button {
   width: auto;
 }
 
+.alert-query-field {
+  grid-column: 1 / -1;
+}
+
+.alert-query-field textarea {
+  min-height: 82px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
 .alert-form button {
   align-self: end;
   min-height: 44px;
@@ -789,6 +803,18 @@ button {
   font-size: 11px;
   font-weight: 850;
   padding: 7px 9px;
+}
+
+.query-preview {
+  display: block;
+  max-width: 360px;
+  margin-top: 5px;
+  color: #69776f;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .events-table-wrap {
@@ -956,7 +982,8 @@ button {
   background: #207858;
 }
 
-.decision-badge.scale_up {
+.decision-badge.scale_up,
+.scale-modal-icon.delete {
   background: #c14343;
 }
 
@@ -1322,6 +1349,10 @@ button {
 
 .scale-modal-actions .scale-in {
   background: #2c6fbb;
+}
+
+.scale-modal-actions .danger {
+  background: #c14343;
 }
 
 .scale-modal-actions button:disabled {

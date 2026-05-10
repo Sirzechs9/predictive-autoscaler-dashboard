@@ -23,6 +23,7 @@ const ALERT_CONDITIONS: Array<{ key: AlertCondition; label: string; needsThresho
   { key: "memory_request_utilization_gt", label: "Memory request utilization greater than", needsThreshold: true, unit: "%" },
   { key: "cpu_usage_gt", label: "CPU usage greater than", needsThreshold: true, unit: "%" },
   { key: "ai_recommendation_scale_up", label: "AI recommends scale up", needsThreshold: false, unit: "state" },
+  { key: "custom_promql_gt", label: "Custom PromQL greater than", needsThreshold: true, unit: "value" },
 ];
 const PATTERN_COLORS = {
   pattern1_prediction: "#7c4dff",
@@ -961,6 +962,7 @@ function AlertsDashboard({ token }: { token: string }) {
   const [testEmail, setTestEmail] = useState("");
   const [testResult, setTestResult] = useState("");
   const [testError, setTestError] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<AlertRule | null>(null);
 
   const loadAlerts = useCallback(async () => {
     setError("");
@@ -989,6 +991,7 @@ function AlertsDashboard({ token }: { token: string }) {
       name: rule.name,
       condition: rule.condition,
       threshold: rule.threshold,
+      custom_query: rule.custom_query,
       duration_minutes: rule.duration_minutes,
       cooldown_minutes: rule.cooldown_minutes,
       recipient_email: rule.recipient_email,
@@ -1008,6 +1011,7 @@ function AlertsDashboard({ token }: { token: string }) {
     const payload = {
       ...form,
       threshold: selectedCondition.needsThreshold ? Number(form.threshold ?? 0) : null,
+      custom_query: form.condition === "custom_promql_gt" ? form.custom_query?.trim() || null : null,
     };
     try {
       if (editingRule) {
@@ -1029,6 +1033,7 @@ function AlertsDashboard({ token }: { token: string }) {
       name: rule.name,
       condition: rule.condition,
       threshold: rule.threshold,
+      custom_query: rule.custom_query,
       duration_minutes: rule.duration_minutes,
       cooldown_minutes: rule.cooldown_minutes,
       recipient_email: rule.recipient_email,
@@ -1037,8 +1042,10 @@ function AlertsDashboard({ token }: { token: string }) {
     await loadAlerts();
   }
 
-  async function handleDeleteRule(rule: AlertRule) {
-    await deleteAlertRule(token, rule.id);
+  async function handleDeleteRule() {
+    if (!deleteTarget) return;
+    await deleteAlertRule(token, deleteTarget.id);
+    setDeleteTarget(null);
     await loadAlerts();
   }
 
@@ -1093,7 +1100,12 @@ function AlertsDashboard({ token }: { token: string }) {
               onChange={(event) => {
                 const condition = event.target.value as AlertCondition;
                 const meta = ALERT_CONDITIONS.find((item) => item.key === condition);
-                setForm({ ...form, condition, threshold: meta?.needsThreshold ? form.threshold ?? 1 : null });
+                setForm({
+                  ...form,
+                  condition,
+                  threshold: meta?.needsThreshold ? form.threshold ?? 1 : null,
+                  custom_query: condition === "custom_promql_gt" ? form.custom_query : null,
+                });
               }}
             >
               {ALERT_CONDITIONS.map((condition) => (
@@ -1112,6 +1124,18 @@ function AlertsDashboard({ token }: { token: string }) {
               value={form.threshold ?? ""}
             />
           </label>
+          {form.condition === "custom_promql_gt" ? (
+            <label className="alert-query-field">
+              PromQL instant query
+              <textarea
+                onChange={(event) => setForm({ ...form, custom_query: event.target.value })}
+                placeholder='sum(kube_pod_status_phase{phase="Pending"})'
+                rows={3}
+                spellCheck={false}
+                value={form.custom_query ?? ""}
+              />
+            </label>
+          ) : null}
           <label>
             Duration (minutes)
             <input min="0" onChange={(event) => setForm({ ...form, duration_minutes: Number(event.target.value) })} type="number" value={form.duration_minutes} />
@@ -1147,8 +1171,15 @@ function AlertsDashboard({ token }: { token: string }) {
         {testError ? <p className="model-error">{testError}</p> : null}
       </section>
 
-      <AlertRulesTable rules={overview?.rules ?? []} onDelete={handleDeleteRule} onEdit={startEdit} onToggle={handleToggleRule} />
+      <AlertRulesTable rules={overview?.rules ?? []} onDelete={setDeleteTarget} onEdit={startEdit} onToggle={handleToggleRule} />
       <AlertEventsTable events={overview?.events ?? []} />
+      {deleteTarget ? (
+        <AlertDeleteConfirmModal
+          rule={deleteTarget}
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={handleDeleteRule}
+        />
+      ) : null}
     </div>
   );
 }
@@ -1190,8 +1221,14 @@ function AlertRulesTable({
             <tbody>
               {rules.map((rule) => (
                 <tr key={rule.id}>
-                  <td>{rule.name}</td>
-                  <td>{alertConditionLabel(rule.condition)}</td>
+                  <td>
+                    <strong>{rule.name}</strong>
+                    {rule.custom_query ? <small className="query-preview">{rule.custom_query}</small> : null}
+                  </td>
+                  <td>
+                    {alertConditionLabel(rule.condition)}
+                    {rule.custom_query ? <small className="query-preview">instant query</small> : null}
+                  </td>
                   <td>{rule.threshold ?? "-"}</td>
                   <td>{rule.duration_minutes}m</td>
                   <td>{rule.cooldown_minutes}m</td>
@@ -1258,6 +1295,57 @@ function AlertEventsTable({ events }: { events: AlertsOverview["events"] }) {
         <p className="empty-note">No alert events yet.</p>
       )}
     </section>
+  );
+}
+
+function AlertDeleteConfirmModal({
+  rule,
+  onCancel,
+  onConfirm,
+}: {
+  rule: AlertRule;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") onCancel();
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onCancel]);
+
+  return (
+    <div className="modal-layer" role="presentation">
+      <button className="modal-backdrop" onClick={onCancel} type="button" aria-label="Cancel delete alert rule" />
+      <section className="scale-modal" role="dialog" aria-modal="true" aria-labelledby="alert-delete-title">
+        <div className="scale-modal-icon delete">!</div>
+        <div>
+          <span className="scale-modal-kicker">Delete alert rule</span>
+          <h2 id="alert-delete-title">{rule.name}</h2>
+          <p>This will stop evaluating this rule and remove it from the active alert policy list.</p>
+        </div>
+        <dl className="scale-modal-details">
+          <div>
+            <dt>Condition</dt>
+            <dd>{alertConditionLabel(rule.condition)}</dd>
+          </div>
+          <div>
+            <dt>Recipient</dt>
+            <dd>{rule.recipient_email}</dd>
+          </div>
+          <div>
+            <dt>Status</dt>
+            <dd>{formatStatusLabel(rule.enabled ? rule.last_status : "disabled")}</dd>
+          </div>
+        </dl>
+        {rule.custom_query ? <div className="scale-modal-warning">{rule.custom_query}</div> : null}
+        <div className="scale-modal-actions">
+          <button className="secondary" onClick={onCancel} type="button">Cancel</button>
+          <button className="danger" onClick={onConfirm} type="button">Delete rule</button>
+        </div>
+      </section>
+    </div>
   );
 }
 
@@ -1446,6 +1534,7 @@ function defaultAlertForm(): AlertRulePayload {
     name: "Pending pods alert",
     condition: "pending_pods_gt",
     threshold: 0,
+    custom_query: null,
     duration_minutes: 1,
     cooldown_minutes: 15,
     recipient_email: "",

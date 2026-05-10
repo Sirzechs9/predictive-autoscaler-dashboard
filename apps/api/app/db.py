@@ -67,6 +67,7 @@ def init_db() -> None:
                 name TEXT NOT NULL,
                 condition TEXT NOT NULL,
                 threshold REAL,
+                custom_query TEXT,
                 duration_minutes INTEGER NOT NULL,
                 cooldown_minutes INTEGER NOT NULL,
                 recipient_email TEXT NOT NULL,
@@ -80,6 +81,7 @@ def init_db() -> None:
             )
             """
         )
+        ensure_column(connection, "alert_rules", "custom_query", "TEXT")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS alert_events (
@@ -100,6 +102,15 @@ def init_db() -> None:
         seed_active_model(connection)
         seed_autoscaler_mode(connection)
         seed_admin(connection)
+
+
+def ensure_column(connection: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    columns = {
+        row["name"]
+        for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+    }
+    if column not in columns:
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
 def seed_active_model(connection: sqlite3.Connection) -> None:
@@ -232,6 +243,7 @@ def create_alert_rule(
     name: str,
     condition: str,
     threshold: float | None,
+    custom_query: str | None,
     duration_minutes: int,
     cooldown_minutes: int,
     recipient_email: str,
@@ -241,15 +253,16 @@ def create_alert_rule(
         cursor = connection.execute(
             """
             INSERT INTO alert_rules (
-                name, condition, threshold, duration_minutes, cooldown_minutes,
+                name, condition, threshold, custom_query, duration_minutes, cooldown_minutes,
                 recipient_email, enabled
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 name,
                 condition,
                 threshold,
+                custom_query,
                 duration_minutes,
                 cooldown_minutes,
                 recipient_email,
@@ -267,6 +280,7 @@ def update_alert_rule(rule_id: int, **updates: Any) -> dict[str, Any] | None:
         "name",
         "condition",
         "threshold",
+        "custom_query",
         "duration_minutes",
         "cooldown_minutes",
         "recipient_email",
@@ -309,7 +323,7 @@ def get_alert_rule(rule_id: int) -> dict[str, Any] | None:
         row = connection.execute(
             """
             SELECT id, name, condition, threshold, duration_minutes, cooldown_minutes,
-                recipient_email, enabled, firing_since, last_fired_at, last_status,
+                custom_query, recipient_email, enabled, firing_since, last_fired_at, last_status,
                 last_message, created_at, updated_at
             FROM alert_rules
             WHERE id = ?
@@ -324,7 +338,7 @@ def list_alert_rules() -> list[dict[str, Any]]:
         rows = connection.execute(
             """
             SELECT id, name, condition, threshold, duration_minutes, cooldown_minutes,
-                recipient_email, enabled, firing_since, last_fired_at, last_status,
+                custom_query, recipient_email, enabled, firing_since, last_fired_at, last_status,
                 last_message, created_at, updated_at
             FROM alert_rules
             ORDER BY id DESC
@@ -404,6 +418,7 @@ def serialize_alert_rule(row: sqlite3.Row) -> dict[str, Any]:
         "name": row["name"],
         "condition": row["condition"],
         "threshold": row["threshold"],
+        "custom_query": row["custom_query"],
         "duration_minutes": row["duration_minutes"],
         "cooldown_minutes": row["cooldown_minutes"],
         "recipient_email": row["recipient_email"],
